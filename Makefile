@@ -47,7 +47,7 @@ build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h
 	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
 
 sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:
