@@ -41,6 +41,7 @@ module chip_periph #(
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
+    output logic [63:0]          mtime_o,         // the CLINT time (the cores' time CSR)
     // devices
     output logic                 uart_tx_valid,
     output logic [7:0]           uart_tx_data,
@@ -60,6 +61,7 @@ module chip_periph #(
     wire [511:0] rom_line = {{13{NOP}}, ROM2, ROM1, ROM0};
 
     logic [63:0] mtime;
+    assign mtime_o = mtime;
     logic [63:0] mtimecmp [NUM_HARTS];
 
     wire  is_gpu = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) ||

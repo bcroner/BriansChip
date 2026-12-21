@@ -3,12 +3,13 @@
 #   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
 #   make sw          the C programs: hello (4 harts) and gpu_demo (CPU runs GPU programs)
-#   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model)
+#   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
+#                    physical rv64ui/um/ua/uc/uf/ud/mi/si and virtual-memory (Sv39) ui/um/ua/uc/uf/ud
 #   make test        all of the above but lint-full
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
        rtl/cpu/rename_10wide.sv rtl/cpu/issue_queue.sv rtl/cpu/phys_regfile.sv rtl/cpu/exec_21pipe_engine.sv \
-       rtl/cpu/rob_640.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
+       rtl/cpu/fpu.sv rtl/cpu/rob_640.sv rtl/cpu/tlb_sv39.sv rtl/cpu/pmp_check.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
        rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
 CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/chip_periph.sv \
@@ -22,9 +23,9 @@ SIMD := -DTB_GROUPS=2 -DTB_UNITS=32 -DTB_NCH=4 -DTB_TW=4
 
 JOBS  ?= 2
 RVGCC ?= riscv64-unknown-elf-gcc
-RVFLAGS := -march=rv64im_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
+RVFLAGS := -march=rv64imafdc_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
 RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
-ISA_SKIP := rv64mi-p-breakpoint rv64mi-p-pmpaddr rv64ui-p-ma_data
+ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
 SIM := obj_dir/Vbrians_chip
 
 .PHONY: lint lint-full build sw isa test clean
@@ -56,9 +57,14 @@ build/riscv-tests:
 
 isa: $(SIM) build/riscv-tests
 	mkdir -p build/isa
-	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64mi; do for f in $$s/*.S; do \
+	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64mi rv64si; do for f in $$s/*.S; do \
 	  n=$$s-p-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
 	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -I../env/p -Imacros/scalar -T../env/p/link.ld $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
+	done; done
+	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64ua rv64uc rv64uf rv64ud; do for f in $$s/*.S; do \
+	  n=$$s-v-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
+	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -DENTROPY=0x$$(echo $$n | md5sum | cut -c 1-7) -std=gnu99 -O2 --specs=picolibc.specs \
+	    -I../env/v -Imacros/scalar -T../env/v/link.ld ../env/v/entry.S ../env/v/*.c $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
 	done; done
 	$(SIM) $$(for e in build/isa/*; do echo +elf=$$e; done) +maxcycles=2000000
 

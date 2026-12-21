@@ -118,7 +118,7 @@ module exec_21pipe_engine
             alu_wb_o[p].valid   = alu_valid_i[p];
             alu_wb_o[p].rob_idx = alu_rob_i[p];
             alu_wb_o[p].prd     = alu_prd_i[p];
-            alu_wb_o[p].npc     = u.pc + 64'd4;
+            alu_wb_o[p].npc     = u.pc + (u.is_c ? 64'd2 : 64'd4);
 
             case (u.cls)
                 C_ALU: begin
@@ -137,15 +137,22 @@ module exec_21pipe_engine
                         tgt = (a + u.imm) & ~64'd1;
                     end
                     alu_wb_o[p].wr_reg  = u.uses_rd;
-                    alu_wb_o[p].result  = u.pc + 64'd4;
+                    alu_wb_o[p].result  = u.pc + (u.is_c ? 64'd2 : 64'd4);
                     alu_wb_o[p].taken   = tk;
-                    alu_wb_o[p].npc     = tk ? tgt : u.pc + 64'd4;
+                    alu_wb_o[p].npc     = tk ? tgt : alu_wb_o[p].result;
                     alu_wb_o[p].mispred = (alu_wb_o[p].npc != u.pred_npc);
-                    alu_wb_o[p].exc     = tk && (tgt[1:0] != 2'b00);
+                    alu_wb_o[p].exc     = tk && tgt[0];   // IALIGN = 16 with the C extension
                     alu_wb_o[p].tval    = tgt;
                 end
                 C_LOAD, C_STORE: begin
                     alu_wb_o[p].result = a + u.imm;
+                    alu_wb_o[p].data   = b;
+                end
+                C_FP: begin
+                    alu_wb_o[p].data = a;      // integer rs1 (FCVT.fmt.int, FMV.fmt.X)
+                end
+                C_AMO: begin
+                    alu_wb_o[p].result = a;
                     alu_wb_o[p].data   = b;
                 end
                 C_CSR: begin

@@ -71,6 +71,7 @@ module brians_chip
 
     // ---------------- CPU ----------------
     logic [NUM_CORES-1:0] msip, mtip, meip;
+    logic [63:0]          mtime;
     logic [DECODE_WIDTH-1:0] commit_valid [NUM_CORES];
     cpu_cluster #(.NUM_CORES(NUM_CORES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_cpu (
         .clk(clk), .rst_n(rst_sync_n),
@@ -79,6 +80,7 @@ module brians_chip
         .gnt_i(m_gnt[0]), .rdata_i(m_rdata[0]), .rline_i(m_rline[0]),
         .inval_valid_i(inval_valid), .inval_addr_i(inval_addr),
         .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip),
+        .irq_seip_i('0), .mtime_i(mtime),     // no S-mode external interrupt source on this chip yet
         .core_stall_o(core_stall), .commit_valid_o(commit_valid), .minstret_o(minstret)
     );
     assign m_wline[0] = '0;
@@ -146,7 +148,7 @@ module brians_chip
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline),
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
-        .irq_msip(msip), .irq_mtip(mtip),
+        .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
         .exit_valid(exit_valid), .exit_code(exit_code)
     );

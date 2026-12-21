@@ -1,4 +1,4 @@
-// Parallel RV64IM + Zicsr + Zifencei decoder with LUI+ADDI macro-op fusion.
+// Parallel RV64IMAFDC + Zicsr + Zifencei decoder with LUI+ADDI macro-op fusion.
 // Purely combinational: the rename stage decodes the fetch buffer in the
 // same cycle it renames it.
 module decode_10wide
@@ -9,6 +9,10 @@ module decode_10wide
     input  logic [31:0]             fetch_inst_i    [DECODE_WIDTH],
     input  logic [DECODE_WIDTH-1:0] fetch_pred_tk_i,
     input  logic [XLEN-1:0]         fetch_pred_tg_i [DECODE_WIDTH],
+    input  logic [DECODE_WIDTH-1:0] fetch_isc_i,     // 16-bit instruction (already expanded)
+    input  logic [15:0]             fetch_craw_i    [DECODE_WIDTH],
+    input  logic                    fetch_iwalk_i,   // slot 0 is a C_IWALK marker
+    input  logic [XLEN-1:0]         fetch_iwalk_va_i,
     output decoded_uop_t            uops_o          [DECODE_WIDTH]
 );
 
@@ -126,6 +130,49 @@ module decode_10wide
                     ill = 1'b1;
                 end
             end
+            7'b0101111: begin  // AMO: LR, SC, AMOSWAP/ADD/XOR/AND/OR/MIN/MAX/MINU/MAXU
+                u.cls      = C_AMO;
+                u.uses_rd  = 1'b1;
+                u.uses_rs1 = 1'b1;
+                u.uses_rs2 = (inst[31:27] != AMO_LR);
+                ill        = !(f3 inside {3'b010, 3'b011}) ||
+                             !(inst[31:27] inside {5'b00000, 5'b00001, 5'b00010, 5'b00011, 5'b00100,
+                                                   5'b01000, 5'b01100, 5'b10000, 5'b10100, 5'b11000, 5'b11100}) ||
+                             (inst[31:27] == AMO_LR && inst[24:20] != 5'd0);
+            end
+            7'b0000111, 7'b0100111: begin  // FLW, FLD, FSW, FSD
+                u.is_fp    = 1'b1;
+                u.cls      = (opcode == 7'b0000111) ? C_LOAD : C_STORE;
+                u.uses_rs1 = 1'b1;
+                u.imm      = (opcode == 7'b0000111) ? {{52{inst[31]}}, inst[31:20]}
+                                                    : {{52{inst[31]}}, inst[31:25], inst[11:7]};
+                ill        = !(f3 inside {3'b010, 3'b011});
+            end
+            7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111: begin  // FMADD FMSUB FNMSUB FNMADD
+                u.is_fp = 1'b1;
+                u.cls   = C_FP;
+                ill     = inst[26] || f3 inside {3'b101, 3'b110};
+            end
+            7'b1010011: begin  // OP-FP
+                logic [4:0] f5;
+                f5      = inst[31:27];
+                u.is_fp = 1'b1;
+                u.cls   = C_FP;
+                ill     = inst[26];
+                case (f5)
+                    5'd0, 5'd1, 5'd2, 5'd3: ill = ill || f3 inside {3'b101, 3'b110};
+                    5'd11: ill = ill || inst[24:20] != 5'd0 || f3 inside {3'b101, 3'b110};
+                    5'd4:  ill = ill || f3 > 3'd2;
+                    5'd5:  ill = ill || f3 > 3'd1;
+                    5'd8:  ill = ill || inst[24:20] != (inst[25] ? 5'd0 : 5'd1) || f3 inside {3'b101, 3'b110};
+                    5'd20: begin ill = ill || f3 > 3'd2;                u.uses_rd = 1'b1; end
+                    5'd24: begin ill = ill || inst[24:20] > 5'd3 || f3 inside {3'b101, 3'b110}; u.uses_rd = 1'b1; end
+                    5'd26: begin ill = ill || inst[24:20] > 5'd3 || f3 inside {3'b101, 3'b110}; u.uses_rs1 = 1'b1; end
+                    5'd28: begin ill = ill || inst[24:20] != 5'd0 || f3 > 3'd1; u.uses_rd = 1'b1; end
+                    5'd30: begin ill = ill || inst[24:20] != 5'd0 || f3 != 3'd0; u.uses_rs1 = 1'b1; end
+                    default: ill = 1'b1;
+                endcase
+            end
             7'b0001011: begin  // custom-0: IGDC bit-block swap, R-type
                 u.uses_rd  = 1'b1;
                 u.uses_rs1 = 1'b1;
@@ -139,11 +186,14 @@ module decode_10wide
                 else                   ill = 1'b1;
             end
             7'b1110011: begin  // SYSTEM
-                if (f3 == 3'b000) begin
+                if (f3 == 3'b000 && f7 == 7'b0001001 && inst[11:7] == 5'd0) begin
+                    u.cls = C_SFENCE;   // SFENCE.VMA (flushes all translations)
+                end else if (f3 == 3'b000) begin
                     case (inst)
                         32'h0000_0073: u.cls = C_ECALL;
                         32'h0010_0073: u.cls = C_EBREAK;
                         32'h3020_0073: u.cls = C_MRET;
+                        32'h1020_0073: u.cls = C_SRET;
                         32'h1050_0073: u.cls = C_WFI;
                         default:       ill = 1'b1;
                     endcase
@@ -174,13 +224,25 @@ module decode_10wide
             uops_o[i]            = decode_one(fetch_pc_i[i], fetch_inst_i[i]);
             uops_o[i].valid      = fetch_valid_i[i];
             uops_o[i].pred_taken = fetch_pred_tk_i[i];
+            uops_o[i].is_c       = fetch_isc_i[i];
+            uops_o[i].craw       = fetch_craw_i[i];
+            if (fetch_isc_i[i]) uops_o[i].pred_npc = fetch_pc_i[i] + 64'd2;
             if (uops_o[i].cls inside {C_BRANCH, C_JAL, C_JALR})
                 uops_o[i].pred_npc = fetch_pred_tg_i[i];
+        end
+
+        if (fetch_iwalk_i) begin
+            uops_o[0].cls      = C_IWALK;
+            uops_o[0].uses_rd  = 1'b0;
+            uops_o[0].uses_rs1 = 1'b0;
+            uops_o[0].uses_rs2 = 1'b0;
+            uops_o[0].imm      = fetch_iwalk_va_i;
         end
 
         // Macro-op fusion: LUI rd, hi ; ADDI rd, rd, lo  ->  one uop rd = hi + lo
         for (int i = 0; i < DECODE_WIDTH - 1; i++) begin
             if (uops_o[i].valid && uops_o[i+1].valid && !uops_o[i].fused &&
+                !uops_o[i].is_c && !uops_o[i+1].is_c &&
                 uops_o[i].inst[6:0] == 7'b0110111 && uops_o[i].uses_rd &&
                 uops_o[i+1].inst[6:0] == 7'b0010011 && uops_o[i+1].funct3 == 3'b000 &&
                 uops_o[i+1].rd == uops_o[i].rd && uops_o[i+1].rs1 == uops_o[i].rd) begin
