@@ -1,0 +1,164 @@
+# BriansChip
+
+One die with a [BriansRISCV](https://github.com/bcroner/BriansRISCV) CPU
+cluster and [BriansArch](https://github.com/bcroner/BriansArch) NAND groups,
+with HBM.
+
+| block | at full size |
+|---|---|
+| CPU | 4 BriansRISCV cores: 10-wide out-of-order RV64IM, 640-entry ROB, TAGE; 32 KB L1I and 8 KB L1D each |
+| GPU | 256 BriansArch groups x 256 hierarchical units x 256 NAND gates = **16.8 million NAND gates**, 12 exports per cluster; each group has its own clock gate and reset |
+| GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
+| memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
+| devices | boot ROM, CLINT timer, UART, test status |
+| size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
+
+Everything in `rtl/` is synthesizable SystemVerilog. The HBM controller and
+PHY are the target process's IP; the chip connects to them through one port
+per pseudo-channel.
+
+## Block diagram
+
+```mermaid
+flowchart LR
+    subgraph CPU["CPU cluster (cpu_cluster.sv)"]
+        C0["core 0<br/>L1I + L1D"]
+        C1["core 1<br/>L1I + L1D"]
+        C2["core 2<br/>L1I + L1D"]
+        C3["core 3<br/>L1I + L1D"]
+    end
+    subgraph GPU["256 BriansArch groups"]
+        G0["group 0<br/>256 units"]
+        G1["group 1"]
+        GN["... group 255"]
+    end
+    CTRL["GPU controller<br/>windows, 16 DMA channels,<br/>clock gates, interrupts"]
+    FAB["chip fabric<br/>(chip_fabric.sv)"]
+    HBM["128 HBM pseudo-channel ports<br/>(to HBM controller + PHY IP)"]
+    IO["boot ROM, CLINT,<br/>UART, test status"]
+    CPU -- "1 port, snoops,<br/>line invalidations" --> FAB
+    CTRL -- "64 DMA lanes" --> FAB
+    FAB --> HBM
+    FAB -- MMIO --> IO
+    IO -- "GPU registers<br/>and windows" --> CTRL
+    CTRL -- "config / read buses,<br/>clock enables, resets" --> GPU
+    CTRL -- "MEIP" --> CPU
+```
+
+## How it works
+
+**Boot.** Every hart starts in the boot ROM at `0x1000`, which jumps to the
+start of HBM (`0x8000_0000`). Software there was put in HBM by the boot flow
+(the testbench preloads it).
+
+**CPU on a real memory system.** BriansRISCV's cluster read an ideal memory
+in the same cycle. Here each core has an instruction cache (`l1i_cache.sv`);
+the fetch stage waits while it misses and ends a bundle where a cache line
+ends. The data cache keeps each bus transaction until memory answers, even if
+the core squashes the load, and drops a refill that a newer write touched.
+Stores from any core are broadcast to all caches; lines written by DMA arrive
+as invalidations. The CPU passes the official riscv-tests with HBM latencies
+from 1 to 300 cycles.
+
+**Fabric.** The CPU port and every DMA lane is a master with one transaction
+in flight, so 65 masters keep up to 65 requests in flight. HBM writes are
+posted; reads answer when the pseudo-channel returns the line. Each
+pseudo-channel answers in order, so a read sees an earlier write to its line.
+
+**GPU groups.** The CPU sees each group through a window: 32-bit word `a` of
+group `g` (the group's own configuration and read addresses, see
+`rtl/gpu/nand_group.sv`) is at `0x100_0000_0000 + (g << 30) + 4a`. Groups
+start with their clocks off and held in reset. A DMA channel streams a
+compiled program (the `(address, data)` pairs from the BriansArch group
+compiler) from HBM into a group, one word per cycle with 4 lines in flight,
+and copies results back. Each group's `done` raises an interrupt.
+
+## Memory map
+
+| address | what |
+|---|---|
+| `0x0000_1000` | boot ROM (4 KB) |
+| `0x0010_0000` | test status (simulation, bring-up): `0x5555` pass, `(code << 16) \| 0x3333` fail |
+| `0x0200_0000` | CLINT: `msip` (+4 per hart), `mtimecmp` at `+0x4000` (+8 per hart), `mtime` at `+0xBFF8` |
+| `0x1000_0000` | UART: transmit register; line status at byte 5 |
+| `0x2000_0000` | GPU controller registers (below) |
+| `0x8000_0000` | HBM, 64 GB (cacheable) |
+| `0x100_0000_0000` | GPU group windows, 1 GB per group |
+
+GPU controller (`rtl/chip/gpu_ctrl.sv`, C names in `sw/brc.h`):
+
+| offset | register |
+|---|---|
+| `0x000` | INFO: groups, DMA channels, lanes, units per group |
+| `0x008` | PID used by CPU writes through the windows |
+| `0x100 + 8k` | CLK_EN for groups 64k..64k+63 (0 at reset) |
+| `0x200 + 8k` | RESET, 1 = held in reset (all 1 at reset) |
+| `0x300 + 8k` | DONE (read) |
+| `0x400 + 8k` / `0x500 + 8k` | IRQ_EN / IRQ_PEND (write 1 to clear) |
+| `0x600` | HART_IRQ: harts that receive the GPU interrupt (MEIP) |
+| `0x608` / `0x610` | DMA_IRQ_EN / DMA_IRQ_PEND |
+| `0x1000 + 0x40c` | DMA channel c: SRC, DST, COUNT, GROUP, PID, RD_ADDR, RUN, STRIDE |
+| `0x1800 + 8c` | DMA channel c CTRL: write 1 load, 3 readback; read bit 0 busy, bit 1 done |
+
+## Running a GPU program from the CPU
+
+`sw/gpu_demo.c`, in order:
+
+1. `CLK_EN` and `RESET` turn the groups on.
+2. A window write to the group's pid register (`0x01FF00`) claims each group.
+3. One DMA channel per group loads its configuration (all at once).
+4. A window write to `0x01FF01` starts each group; the CPU waits for `DONE`,
+   and checks that the done interrupt is pending and visible as MEIP in `mip`.
+5. DMA readback copies every gate's result to HBM (8 words per unit, one unit
+   every `0x10000`), and the CPU checks the results.
+
+## Build and test
+
+Needs Verilator 5, `gcc-riscv64-unknown-elf`, and git.
+
+```
+make lint        # whole chip, all warnings (small configuration)
+make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
+make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
+make sw          # hello (4 harts), smp_demo, gpu_demo
+make isa         # official riscv-tests (rv64ui, rv64um, rv64mi)
+make test        # lint, build, sw, isa
+```
+
+`obj_dir/Vbrians_chip +elf=prog.elf [+gpu] [+hbmlat=N] [+verbose]`
+runs a program; `+gpu` compiles a 64-bit adder for each group and leaves the
+job table `sw/gpu_demo.c` reads at `0x9000_0000`.
+
+Results (`+hbmlat=100`):
+
+| test | result |
+|---|---|
+| riscv-tests rv64ui, rv64um, rv64mi (82 programs) | all pass; also at HBM latency 1, 7 and 300 |
+| hello and smp_demo on 4 harts | pass |
+| gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
+
+Lint: `make lint` (everything, small) and `make lint-full` (all chip-level
+logic at full size, each group a black box) are clean with `-Wall`. The full
+256-unit group lints clean in BriansArch; elaborating all 256 groups at once
+needs more memory than a 16 GB machine has (they are 99.6% of the chip).
+
+## Sources
+
+The CPU is BriansRISCV at d50cad2 (`rtl/cpu/`, with the changes above); the
+groups and their compiler are BriansArch at 4df736b (`rtl/gpu/`, `sim/`).
+
+## What a tape-out still needs
+
+* The HBM controller and PHY IP, the silicon interposer and package (CoWoS
+  class), and the I/O ring.
+* A PLL and clock tree; reset and test pads; JTAG/debug; scan (DFT).
+* SRAM macros from the memory compiler for the caches, register file, ROB,
+  queues and the groups' configuration storage (written as flip-flops here).
+* A UART serializer at the pad (the chip outputs transmit bytes).
+* Power domains with isolation, if idle groups should be powered off rather
+  than clock-gated and held in reset.
+* Timing: the groups' and fabric's long combinational paths need pipeline
+  registers for a high clock (BriansArch's valid flags make that safe in the
+  groups).
+* Faster paths if needed: the fabric accepts one request per cycle, and the
+  CPU port has one transaction in flight.

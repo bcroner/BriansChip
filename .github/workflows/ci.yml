@@ -1,0 +1,32 @@
+name: BriansChip verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Verilator and the RISC-V toolchain
+        run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-unknown-elf
+
+      - name: Lint the whole chip (all warnings are errors)
+        run: make lint
+
+      - name: Lint the chip-level logic at full size (256 groups, 128 HBM channels, 16 DMA channels)
+        run: make lint-full
+
+      - name: Build the chip simulator
+        run: make build JOBS=2
+
+      - name: C programs (hello and smp_demo on 4 harts; the CPU runs GPU programs)
+        run: make sw
+
+      - name: Official riscv-tests on the chip's CPU
+        run: make isa

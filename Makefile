@@ -1,0 +1,68 @@
+# BriansChip build and verification.
+#   make lint        Verilator lint of the whole chip, all warnings (small configuration)
+#   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
+#   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
+#   make sw          the C programs: hello (4 harts) and gpu_demo (CPU runs GPU programs)
+#   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model)
+#   make test        all of the above but lint-full
+
+CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
+       rtl/cpu/rename_10wide.sv rtl/cpu/issue_queue.sv rtl/cpu/phys_regfile.sv rtl/cpu/exec_21pipe_engine.sv \
+       rtl/cpu/rob_640.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
+       rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
+GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
+CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/chip_periph.sv \
+        rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
+RTL := $(CPU) $(GPU) $(CHIP)
+DEFS := +define+BRV_RESET_PC=64\'h1000
+
+# simulated configuration
+SIMP := -GGROUPS=2 -GUNITS=32 -GNCH=4 -GDMA_CH=2 -GLANES=4
+SIMD := -DTB_GROUPS=2 -DTB_UNITS=32 -DTB_NCH=4 -DTB_TW=4
+
+JOBS  ?= 2
+RVGCC ?= riscv64-unknown-elf-gcc
+RVFLAGS := -march=rv64im_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
+RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
+ISA_SKIP := rv64mi-p-breakpoint rv64mi-p-pmpaddr rv64ui-p-ma_data
+SIM := obj_dir/Vbrians_chip
+
+.PHONY: lint lint-full build sw isa test clean
+
+lint:
+	verilator --lint-only -Wall $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
+
+lint-full:
+	verilator --lint-only -Wall $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
+	  $(CPU) lint/nand_group_blackbox.sv $(CHIP)
+
+$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
+	verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
+	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
+
+build: $(SIM)
+
+build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h
+	mkdir -p build/sw
+	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
+
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf
+	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
+
+build/riscv-tests:
+	git clone --recursive https://github.com/riscv-software-src/riscv-tests build/riscv-tests
+	cd build/riscv-tests && git checkout -q $(RVTESTS_COMMIT) && git submodule update -q --init --recursive
+
+isa: $(SIM) build/riscv-tests
+	mkdir -p build/isa
+	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64mi; do for f in $$s/*.S; do \
+	  n=$$s-p-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
+	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -I../env/p -Imacros/scalar -T../env/p/link.ld $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
+	done; done
+	$(SIM) $$(for e in build/isa/*; do echo +elf=$$e; done) +maxcycles=2000000
+
+test: lint build sw isa
+
+clean:
+	rm -rf obj_dir build

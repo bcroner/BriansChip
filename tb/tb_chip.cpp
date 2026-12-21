@@ -1,0 +1,295 @@
+// BriansChip testbench (Verilator).
+//
+//   Vbrians_chip +elf=prog.elf [+elf=...] [+gpu] [+hbmlat=N] [+maxcycles=N] [+verbose]
+//
+// Each ELF runs on a fresh chip: the image is placed in the HBM model, reset is
+// released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
+// A run ends when the program writes the test-status device (pass/fail) or
+// riscv-tests' tohost word.
+//
+// HBM model: one per pseudo-channel port. Each takes one request per cycle
+// (up to 64 queued), performs it in order, and answers a read after
+// +hbmlat cycles (default 100), one answer per cycle.
+//
+// +gpu: before the run, the testbench compiles one GPU program per group
+// (a 64-bit carry-lookahead adder of random inputs, with the BriansArch
+// group compiler) and places a job table at 0x9000_0000 for sw/gpu_demo.c:
+//   u64 magic 0x42524E4348495021, u64 jobs
+//   per job: u64 group, cfg (address of (addr,data) pairs), count, units,
+//            a, b, map (64 x u32: (unit << 16) | gate of sum bit i),
+//            result (where the program puts the readback)
+#include "Vbrians_chip.h"
+#include "verilated.h"
+
+#include "group_mapper_hier.hpp"
+#include "isa_lifter.hpp"
+
+#include <array>
+#include <cstring>
+#include <type_traits>
+#include <cstdio>
+#include <deque>
+#include <fstream>
+#include <memory>
+#include <random>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#ifndef TB_GROUPS
+#define TB_GROUPS 2
+#endif
+#ifndef TB_UNITS
+#define TB_UNITS 32
+#endif
+#ifndef TB_NCH
+#define TB_NCH 4
+#endif
+#ifndef TB_TW
+#define TB_TW 4
+#endif
+
+using namespace brians_arch;
+using Line = std::array<uint8_t, 64>;
+
+static constexpr uint64_t RAM_BASE = 0x80000000ull;
+static constexpr uint64_t BLOB = 0x90000000ull;
+
+struct Memory {
+    std::unordered_map<uint64_t, Line> lines;   // global line number -> bytes
+    Line& line(uint64_t ln) {
+        auto it = lines.find(ln);
+        if (it == lines.end()) { Line z{}; it = lines.emplace(ln, z).first; }
+        return it->second;
+    }
+    void write(uint64_t a, const void* p, size_t n) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; ++i) line((a - RAM_BASE) >> 6)[(a - RAM_BASE) & 63] = b[i], ++a;
+    }
+    void w64(uint64_t a, uint64_t v) { write(a, &v, 8); }
+};
+
+static bool load_elf(const std::string& path, Memory& mem, uint64_t& tohost) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    auto rd = [&](size_t off, unsigned n) {
+        uint64_t v = 0;
+        for (unsigned i = 0; i < n; ++i) v |= uint64_t(b.at(off + i)) << (8 * i);
+        return v;
+    };
+    if (b.size() < 64 || b[0] != 0x7F || b[1] != 'E' || b[4] != 2) return false;
+    uint64_t phoff = rd(0x20, 8), shoff = rd(0x28, 8);
+    unsigned phnum = unsigned(rd(0x38, 2)), shnum = unsigned(rd(0x3C, 2));
+    for (unsigned i = 0; i < phnum; ++i) {
+        size_t ph = size_t(phoff) + 56 * i;
+        if (rd(ph, 4) != 1) continue;
+        uint64_t off = rd(ph + 8, 8), paddr = rd(ph + 24, 8), filesz = rd(ph + 32, 8);
+        if (filesz) mem.write(paddr, &b.at(size_t(off)), size_t(filesz));
+    }
+    tohost = 0;
+    for (unsigned i = 0; i < shnum; ++i) {
+        size_t sh = size_t(shoff) + 64 * i;
+        if (rd(sh + 4, 4) != 2) continue;
+        uint64_t off = rd(sh + 24, 8), size = rd(sh + 32, 8);
+        unsigned link = unsigned(rd(sh + 40, 4));
+        uint64_t stroff = rd(size_t(shoff) + 64 * link + 24, 8);
+        for (uint64_t s = 0; s + 24 <= size; s += 24) {
+            const char* name = reinterpret_cast<const char*>(&b.at(size_t(stroff + rd(size_t(off + s), 4))));
+            if (std::string(name) == "tohost") tohost = rd(size_t(off + s + 8), 8);
+        }
+    }
+    return true;
+}
+
+// The GPU jobs: one 64-bit adder per group, compiled for that group.
+static void make_gpu_jobs(Memory& mem, std::mt19937_64& rng) {
+    uint64_t at = BLOB + 0x1000;
+    mem.w64(BLOB, 0x42524E4348495021ull);
+    mem.w64(BLOB + 8, TB_GROUPS);
+    for (int j = 0; j < TB_GROUPS; ++j) {
+        const uint64_t a = rng(), b = rng();
+        std::vector<NandInst> prog;
+        std::vector<uint64_t> A(64), B(64);
+        for (int i = 0; i < 64; ++i) { A[size_t(i)] = uint64_t(i); B[size_t(i)] = uint64_t(64 + i); }
+        uint64_t next = 1u << 20;
+        auto sum = MultiIsaLifter::emit_cla_adder(prog, 1, A, B, 100000, [&] { return next++; });
+        auto val = [&](uint64_t x) -> uint8_t {
+            if (x < 64) return uint8_t((a >> x) & 1);
+            if (x < 128) return uint8_t((b >> (x - 64)) & 1);
+            return 0;
+        };
+        group_hier::Params prm;
+        prm.units = TB_UNITS;
+        const auto m = group_hier::map_program(prog, val, prm);
+        std::vector<std::pair<uint32_t, uint32_t>> cfg;
+        for (auto& [ad, d] : m.config_writes()) if (d) cfg.push_back({ad, d});
+        const uint64_t cfg_at = at;
+        for (auto& [ad, d] : cfg) { mem.w64(at, uint64_t(ad) | (uint64_t(d) << 32)); at += 8; }
+        at = (at + 63) & ~63ull;
+        const uint64_t map_at = at;
+        for (int i = 0; i < 64; ++i) {
+            const auto [u, g] = m.gate_of.at(sum[size_t(i)]);
+            uint32_t e = (u << 16) | g;
+            mem.write(at, &e, 4);
+            at += 4;
+        }
+        at = (at + 63) & ~63ull;
+        const uint64_t res_at = at;
+        at += uint64_t(TB_UNITS) * 8 * 4;
+        at = (at + 63) & ~63ull;
+        const uint64_t e = BLOB + 16 + uint64_t(j) * 64;
+        mem.w64(e + 0, uint64_t(j));
+        mem.w64(e + 8, cfg_at);
+        mem.w64(e + 16, cfg.size());
+        mem.w64(e + 24, TB_UNITS);
+        mem.w64(e + 32, a);
+        mem.w64(e + 40, b);
+        mem.w64(e + 48, map_at);
+        mem.w64(e + 56, res_at);
+        std::printf("  GPU job %d: group %d, %zu gates, %zu configuration words, %u units used; %016llx + %016llx\n", j, j,
+                    prog.size(), cfg.size(), m.units_used, (unsigned long long)a, (unsigned long long)b);
+    }
+}
+
+struct Pending { uint64_t ready; uint32_t tag; Line data; };
+
+// bit access to a Verilator port: a plain integer or a VlWide word array
+template <class T> static uint32_t get_bit(const T& w, unsigned i) {
+    if constexpr (std::is_integral_v<T>) return unsigned((uint64_t(w) >> i) & 1u);
+    else return (w[i / 32] >> (i % 32)) & 1u;
+}
+template <class T> static void set_bit(T& w, unsigned i, unsigned v) {
+    if constexpr (std::is_integral_v<T>) {
+        if (v) w = T(w | (T(1) << i)); else w = T(w & ~(T(1) << i));
+    } else {
+        if (v) w[i / 32] |= (1u << (i % 32)); else w[i / 32] &= ~(1u << (i % 32));
+    }
+}
+template <class T> static uint64_t get_field(const T& w, unsigned lo, unsigned n) {
+    uint64_t v = 0;
+    for (unsigned i = 0; i < n; ++i) v |= uint64_t(get_bit(w, lo + i)) << i;
+    return v;
+}
+
+struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; };
+
+static Result run(const std::string& elf, bool gpu, uint64_t lat, uint64_t max_cycles, bool verbose) {
+    Result r;
+    Memory mem;
+    uint64_t tohost = 0;
+    if (!load_elf(elf, mem, tohost)) { r.why = "cannot load " + elf; return r; }
+    std::mt19937_64 rng(2026);
+    if (gpu) make_gpu_jobs(mem, rng);
+
+    auto top = std::make_unique<Vbrians_chip>();
+    std::vector<std::deque<Pending>> q(TB_NCH);
+    uint64_t cycle = 0, last_progress = 0;
+    uint64_t last_minstret = 0;
+
+    constexpr unsigned CAW = 36 - 6 - __builtin_ctz(TB_NCH);   // 64 GB of HBM
+
+    top->rst_n = 0;
+    top->clk = 0;
+    for (int c = 0; c < TB_NCH; ++c) top->hbm_req_ready |= (1u << c);
+    top->eval();
+    for (int i = 0; i < 4; ++i) { top->clk = 1; top->eval(); top->clk = 0; top->eval(); }
+    top->rst_n = 1;
+
+    while (cycle < max_cycles) {
+        // answers due this cycle (one per channel)
+        top->hbm_rsp_valid = 0;
+        for (int c = 0; c < TB_NCH; ++c) {
+            if (!q[size_t(c)].empty() && q[size_t(c)].front().ready <= cycle) {
+                const Pending& p = q[size_t(c)].front();
+                top->hbm_rsp_valid |= (1u << c);
+                for (unsigned i = 0; i < TB_TW; ++i) set_bit(top->hbm_rsp_tag, unsigned(c) * TB_TW + i, (p.tag >> i) & 1);
+                for (unsigned byte = 0; byte < 64; ++byte)
+                    for (unsigned k = 0; k < 8; ++k) set_bit(top->hbm_rsp_rdata, unsigned(c) * 512 + 8 * byte + k, (p.data[byte] >> k) & 1);
+            }
+        }
+        top->clk = 0;
+        top->eval();
+        // requests taken at this edge (valid && ready)
+        const uint32_t valid = uint32_t(get_field(top->hbm_req_valid, 0, TB_NCH)) & uint32_t(get_field(top->hbm_req_ready, 0, TB_NCH));
+        for (int c = 0; c < TB_NCH; ++c) {
+            if (!((valid >> c) & 1)) continue;
+            const bool we = (top->hbm_req_we >> c) & 1;
+            const uint64_t caddr = get_field(top->hbm_req_addr, unsigned(c) * CAW, CAW);
+            const uint32_t tag = uint32_t(get_field(top->hbm_req_tag, unsigned(c) * TB_TW, TB_TW));
+            const uint64_t ln = caddr * TB_NCH + uint64_t(c);
+            Line& L = mem.line(ln);
+            if (we) {
+                for (unsigned byte = 0; byte < 64; ++byte)
+                    if (get_bit(top->hbm_req_wmask, unsigned(c) * 64 + byte))
+                        L[byte] = uint8_t(get_field(top->hbm_req_wdata, unsigned(c) * 512 + 8 * byte, 8));
+                const uint64_t a = RAM_BASE + ln * 64;
+                if (tohost && (tohost >> 6) == (a >> 6)) {
+                    uint32_t v;
+                    std::memcpy(&v, &L[tohost & 63], 4);
+                    if (v) {
+                        r.pass = v == 1;
+                        if (!r.pass) r.why = "tohost reports failure in test " + std::to_string(v >> 1);
+                        r.cycles = cycle;
+                        return r;
+                    }
+                }
+            } else {
+                q[size_t(c)].push_back({cycle + lat, tag, L});
+            }
+        }
+        for (int c = 0; c < TB_NCH; ++c)
+            if ((top->hbm_rsp_valid >> c) & 1) q[size_t(c)].pop_front();
+        top->clk = 1;
+        top->eval();
+        ++cycle;
+        for (int c = 0; c < TB_NCH; ++c) {
+            if (q[size_t(c)].size() >= 64) top->hbm_req_ready &= ~(1u << c);
+            else top->hbm_req_ready |= (1u << c);
+        }
+        if (top->uart_tx_valid) {
+            r.uart += char(top->uart_tx_data);
+            if (verbose) { std::putchar(char(top->uart_tx_data)); std::fflush(stdout); }
+        }
+        if (top->exit_valid) {
+            r.pass = top->exit_code == 0;
+            if (!r.pass) r.why = "test status reports failure code " + std::to_string(top->exit_code);
+            r.cycles = cycle;
+            return r;
+        }
+        uint64_t mi = 0;
+        for (int h = 0; h < 4; ++h) mi += top->minstret[h];
+        if (mi != last_minstret) { last_minstret = mi; last_progress = cycle; }
+        if (cycle - last_progress > 200000) { r.why = "no instruction retired for 200000 cycles"; r.cycles = cycle; return r; }
+    }
+    r.why = "cycle limit reached";
+    r.cycles = cycle;
+    return r;
+}
+
+int main(int argc, char** argv) {
+    Verilated::commandArgs(argc, argv);
+    std::vector<std::string> elfs;
+    bool gpu = false, verbose = false;
+    uint64_t lat = 100, max_cycles = 5000000;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a.rfind("+elf=", 0) == 0) elfs.push_back(a.substr(5));
+        else if (a == "+gpu") gpu = true;
+        else if (a == "+verbose") verbose = true;
+        else if (a.rfind("+hbmlat=", 0) == 0) lat = std::stoull(a.substr(8));
+        else if (a.rfind("+maxcycles=", 0) == 0) max_cycles = std::stoull(a.substr(11));
+    }
+    int fails = 0;
+    for (auto& e : elfs) {
+        const Result r = run(e, gpu, lat, max_cycles, verbose);
+        std::string name = e.substr(e.find_last_of('/') + 1);
+        std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : "FAIL", (unsigned long long)r.cycles,
+                    r.why.empty() ? "" : "  ", r.why.c_str());
+        if (!verbose && !r.uart.empty() && (gpu || !r.pass)) std::printf("%s", r.uart.c_str());
+        fails += !r.pass;
+    }
+    std::printf("%zu runs, %d failures\n", elfs.size(), fails);
+    if (!fails) std::printf("ALL TESTS PASSED\n");
+    return fails ? 1 : 0;
+}

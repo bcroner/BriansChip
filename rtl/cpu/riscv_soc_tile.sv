@@ -1,0 +1,161 @@
+// One CPU tile of BriansChip: a BriansRISCV M-Class core, its L1 instruction
+// cache and its L1 data cache, sharing one bus port.
+//
+// Bus protocol (tile -> cluster -> chip fabric): a requester holds bus_req_o
+// and its fields steady until bus_gnt_i; read data (bus_rdata_i for a word,
+// bus_rline_i for a 64-byte line) is valid in the bus_gnt_i cycle. Memory may
+// take any number of cycles. The two caches take turns; the one granted the
+// bus keeps it until its transaction completes.
+module riscv_soc_tile
+    import riscv_mclass_pkg::*;
+#(
+    parameter logic [7:0]  CORE_HART_ID = 8'd0,
+    parameter logic [63:0] RAM_BASE     = 64'h8000_0000,
+    parameter logic [63:0] RAM_BYTES    = 64'h0080_0000,
+    parameter int unsigned ILINES       = 512,
+    parameter int unsigned DLINES       = 128
+)(
+    input  logic                    clk,
+    input  logic                    rst_n,
+    // Bus port
+    output logic                    bus_req_o,
+    output logic                    bus_we_o,
+    output logic                    bus_line_o,
+    output logic [63:0]             bus_addr_o,
+    output logic [63:0]             bus_wdata_o,
+    output logic [7:0]              bus_wmask_o,
+    input  logic                    bus_gnt_i,
+    input  logic [63:0]             bus_rdata_i,
+    input  logic [511:0]            bus_rline_i,
+    // Store snoop broadcast and line invalidation
+    input  logic                    snoop_valid_i,
+    input  logic [63:0]             snoop_addr_i,
+    input  logic [63:0]             snoop_wdata_i,
+    input  logic [7:0]              snoop_wmask_i,
+    input  logic                    inval_valid_i,
+    input  logic [63:0]             inval_addr_i,
+    // Interrupts
+    input  logic                    irq_msip_i,
+    input  logic                    irq_mtip_i,
+    input  logic                    irq_meip_i,
+    // Telemetry
+    output logic                    core_stall_o,
+    output logic [DECODE_WIDTH-1:0] commit_valid_o,
+    output logic [63:0]             minstret_o
+);
+    logic [XLEN-1:0] imem_addr;
+    logic [31:0]     imem_rdata [DECODE_WIDTH];
+    logic            imem_ready;
+    logic [$clog2(DECODE_WIDTH+1)-1:0] imem_count;
+    logic            dreq, dwe, dready;
+    logic [XLEN-1:0] daddr, dwdata, drdata;
+    logic [1:0]      dsize;
+    logic            branch_flush;
+    logic [XLEN-1:0] recover_pc;
+
+    riscv_mclass_top u_core (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .hart_id_i     (64'(CORE_HART_ID)),
+        .imem_addr_o   (imem_addr),
+        .imem_rdata_i  (imem_rdata),
+        .imem_ready_i  (imem_ready),
+        .imem_count_i  (imem_count),
+        .dreq_o        (dreq),
+        .dwe_o         (dwe),
+        .daddr_o       (daddr),
+        .dsize_o       (dsize),
+        .dwdata_o      (dwdata),
+        .dready_i      (dready),
+        .drdata_i      (drdata),
+        .irq_msip_i    (irq_msip_i),
+        .irq_mtip_i    (irq_mtip_i),
+        .irq_meip_i    (irq_meip_i),
+        .core_stall_o  (core_stall_o),
+        .commit_valid_o(commit_valid_o),
+        .branch_flush_o(branch_flush),
+        .recover_pc_o  (recover_pc),
+        .minstret_o    (minstret_o)
+    );
+
+    logic        i_req, i_gnt;
+    logic [63:0] i_addr;
+    l1i_cache #(.LINES(ILINES)) u_l1i (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .fetch_addr_i (imem_addr),
+        .rdata_o      (imem_rdata),
+        .ready_o      (imem_ready),
+        .count_o      (imem_count),
+        .bus_req_o    (i_req),
+        .bus_addr_o   (i_addr),
+        .bus_gnt_i    (i_gnt),
+        .bus_rline_i  (bus_rline_i),
+        .snoop_valid_i(snoop_valid_i),
+        .snoop_addr_i (snoop_addr_i),
+        .inval_valid_i(inval_valid_i),
+        .inval_addr_i (inval_addr_i)
+    );
+
+    logic        d_req, d_we, d_line, d_gnt;
+    logic [63:0] d_addr, d_wdata;
+    logic [7:0]  d_wmask;
+    l1d_cache #(.LINES(DLINES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_l1d (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .req_i        (dreq),
+        .we_i         (dwe),
+        .addr_i       (daddr),
+        .size_i       (dsize),
+        .wdata_i      (dwdata),
+        .ready_o      (dready),
+        .rdata_o      (drdata),
+        .bus_req_o    (d_req),
+        .bus_we_o     (d_we),
+        .bus_line_o   (d_line),
+        .bus_addr_o   (d_addr),
+        .bus_wdata_o  (d_wdata),
+        .bus_wmask_o  (d_wmask),
+        .bus_gnt_i    (d_gnt),
+        .bus_rdata_i  (bus_rdata_i),
+        .bus_rline_i  (bus_rline_i),
+        .snoop_valid_i(snoop_valid_i),
+        .snoop_addr_i (snoop_addr_i),
+        .snoop_wdata_i(snoop_wdata_i),
+        .snoop_wmask_i(snoop_wmask_i),
+        .inval_valid_i(inval_valid_i),
+        .inval_addr_i (inval_addr_i)
+    );
+
+    // Arbiter: the owner keeps the bus until its grant; otherwise the data
+    // cache goes first unless the instruction cache was refused last time.
+    logic busy, own_i, last_i;
+    wire  pick_i = busy ? own_i : (i_req && (!d_req || !last_i));
+    always_comb begin
+        bus_req_o   = pick_i ? i_req : d_req;
+        bus_we_o    = pick_i ? 1'b0 : d_we;
+        bus_line_o  = pick_i ? 1'b1 : d_line;
+        bus_addr_o  = pick_i ? i_addr : d_addr;
+        bus_wdata_o = d_wdata;
+        bus_wmask_o = pick_i ? 8'h00 : d_wmask;
+        i_gnt       = pick_i && bus_gnt_i;
+        d_gnt       = !pick_i && bus_gnt_i;
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            busy   <= 1'b0;
+            own_i  <= 1'b0;
+            last_i <= 1'b0;
+        end else if (bus_req_o && bus_gnt_i) begin
+            busy   <= 1'b0;
+            last_i <= pick_i;
+        end else if (bus_req_o) begin
+            busy  <= 1'b1;
+            own_i <= pick_i;
+        end
+    end
+
+    // Telemetry only
+    wire unused_ok = &{1'b0, branch_flush, recover_pc};
+
+endmodule : riscv_soc_tile

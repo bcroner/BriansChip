@@ -1,0 +1,155 @@
+// BriansChip: a BriansRISCV CPU cluster and BriansArch NAND groups on one die,
+// with HBM.
+//
+//   CPU      NUM_CORES BriansRISCV cores (10-wide out-of-order RV64IM), each
+//            with a 32 KB L1I and an 8 KB L1D (cpu_cluster.sv)
+//   GPU      GROUPS BriansArch groups of UNITS hierarchical 256-NAND units
+//            (256 x 256 x 256 = 16.8 million NAND gates at full size), each
+//            group with its own clock gate and reset (nand_group.sv)
+//   GPU ctrl registers, per-group windows, DMA_CH DMA channels of LANES
+//            lanes each, done interrupts (gpu_ctrl.sv, gpu_dma.sv)
+//   Fabric   CPU port + DMA lanes to NCH HBM pseudo-channel ports and the MMIO
+//            devices (chip_fabric.sv)
+//   Devices  boot ROM, CLINT, UART, test status (chip_periph.sv)
+//
+// Boot: every hart starts in the boot ROM at 0x1000 and jumps to RAM_BASE,
+// where software (loaded into HBM by the boot flow or the testbench) runs.
+// The HBM ports connect to the HBM controller and PHY IP of the target
+// process (one port per pseudo-channel); see docs/ARCHITECTURE.md.
+module brians_chip
+    import riscv_mclass_pkg::*;
+#(
+    parameter int unsigned NUM_CORES = 4,
+    parameter int unsigned GROUPS    = 256,
+    parameter int unsigned UNITS     = 256,
+    parameter int unsigned DMA_CH    = 16,
+    parameter int unsigned LANES     = 4,
+    parameter int unsigned NCH       = 128,                  // 4 HBM3 stacks x 32 pseudo-channels
+    parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
+    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
+    parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
+    parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
+    localparam int unsigned M        = 1 + DMA_CH * LANES,
+    localparam int unsigned TW       = $clog2(M),
+    localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
+)(
+    input  logic                    clk,
+    input  logic                    rst_n,          // asynchronous, active low
+    // HBM pseudo-channel ports
+    output logic [NCH-1:0]          hbm_req_valid,
+    input  logic [NCH-1:0]          hbm_req_ready,
+    output logic [NCH-1:0]          hbm_req_we,
+    output logic [NCH-1:0][CAW-1:0] hbm_req_addr,
+    output logic [NCH-1:0][511:0]   hbm_req_wdata,
+    output logic [NCH-1:0][63:0]    hbm_req_wmask,
+    output logic [NCH-1:0][TW-1:0]  hbm_req_tag,
+    input  logic [NCH-1:0]          hbm_rsp_valid,
+    input  logic [NCH-1:0][TW-1:0]  hbm_rsp_tag,
+    input  logic [NCH-1:0][511:0]   hbm_rsp_rdata,
+    // UART transmit (to the pad-side serializer)
+    output logic                    uart_tx_valid,
+    output logic [7:0]              uart_tx_data,
+    // test status
+    output logic                    exit_valid,
+    output logic [63:0]             exit_code,
+    // telemetry
+    output logic [NUM_CORES-1:0]    core_stall,
+    output logic [63:0]             minstret [NUM_CORES]
+);
+    localparam logic [63:0] GPU_WIN_BYTES = 64'(GROUPS) << 30;
+
+    logic rst_sync_n;
+    reset_sync u_rst (.clk(clk), .rst_n_in(rst_n), .rst_n_out(rst_sync_n));
+
+    // ---------------- fabric masters ----------------
+    logic [M-1:0]        m_req, m_we, m_line, m_gnt;
+    logic [M-1:0][63:0]  m_addr, m_wdata, m_lmask, m_rdata;
+    logic [M-1:0][7:0]   m_wmask;
+    logic [M-1:0][511:0] m_wline, m_rline;
+    logic                inval_valid;
+    logic [63:0]         inval_addr;
+
+    // ---------------- CPU ----------------
+    logic [NUM_CORES-1:0] msip, mtip, meip;
+    logic [DECODE_WIDTH-1:0] commit_valid [NUM_CORES];
+    cpu_cluster #(.NUM_CORES(NUM_CORES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_cpu (
+        .clk(clk), .rst_n(rst_sync_n),
+        .req_o(m_req[0]), .we_o(m_we[0]), .line_o(m_line[0]), .addr_o(m_addr[0]),
+        .wdata_o(m_wdata[0]), .wmask_o(m_wmask[0]),
+        .gnt_i(m_gnt[0]), .rdata_i(m_rdata[0]), .rline_i(m_rline[0]),
+        .inval_valid_i(inval_valid), .inval_addr_i(inval_addr),
+        .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip),
+        .core_stall_o(core_stall), .commit_valid_o(commit_valid), .minstret_o(minstret)
+    );
+    assign m_wline[0] = '0;
+    assign m_lmask[0] = '0;
+
+    // ---------------- GPU ----------------
+    logic [GROUPS-1:0]       g_clk_en, g_rst_n, g_cfg_we, g_done;
+    logic [GROUPS-1:0][31:0] g_cfg_addr, g_cfg_data, g_rd_addr, g_rd_data;
+    logic [GROUPS-1:0][15:0] g_cfg_pid, g_pid;
+
+    genvar g;
+    generate
+        for (g = 0; g < GROUPS; g++) begin : gen_group
+            logic gclk;
+            clock_gate u_cg (.clk(clk), .en(g_clk_en[g]), .gclk(gclk));
+            nand_group #(.UNITS(UNITS), .HIER(1)) u_group (
+                .clk(gclk), .rst_n(rst_sync_n & g_rst_n[g]),
+                .cfg_we(g_cfg_we[g]), .cfg_addr(g_cfg_addr[g]), .cfg_data(g_cfg_data[g]),
+                .cfg_pid(g_cfg_pid[g]), .rd_addr(g_rd_addr[g]), .rd_data(g_rd_data[g]),
+                .done(g_done[g]), .pid(g_pid[g])
+            );
+        end
+    endgenerate
+
+    logic        gm_req, gm_we, gm_ack;
+    logic [63:0] gm_addr, gm_wdata, gm_rdata;
+    logic [7:0]  gm_wmask;
+    gpu_ctrl #(.GROUPS(GROUPS), .UNITS(UNITS), .DMA_CH(DMA_CH), .LANES(LANES), .NUM_HARTS(NUM_CORES),
+               .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN)) u_gpu (
+        .clk(clk), .rst_n(rst_sync_n),
+        .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
+        .gm_ack(gm_ack), .gm_rdata(gm_rdata),
+        .g_clk_en(g_clk_en), .g_rst_n(g_rst_n), .g_cfg_we(g_cfg_we), .g_cfg_addr(g_cfg_addr),
+        .g_cfg_data(g_cfg_data), .g_cfg_pid(g_cfg_pid), .g_rd_addr(g_rd_addr), .g_rd_data(g_rd_data),
+        .g_done(g_done),
+        .l_req(m_req[M-1:1]), .l_we(m_we[M-1:1]), .l_line(m_line[M-1:1]), .l_addr(m_addr[M-1:1]),
+        .l_wline(m_wline[M-1:1]), .l_lmask(m_lmask[M-1:1]), .l_gnt(m_gnt[M-1:1]), .l_rline(m_rline[M-1:1]),
+        .irq_meip(meip)
+    );
+    assign m_wdata[M-1:1] = '0;
+    assign m_wmask[M-1:1] = '0;
+
+    // ---------------- fabric and devices ----------------
+    logic        io_req, io_we, io_line, io_busy, io_ack;
+    logic [63:0] io_addr, io_wdata, io_rdata;
+    logic [7:0]  io_wmask;
+    logic [511:0] io_rline;
+    chip_fabric #(.M(M), .NCH(NCH), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_fabric (
+        .clk(clk), .rst_n(rst_sync_n),
+        .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
+        .m_wline(m_wline), .m_lmask(m_lmask), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
+        .inval_valid(inval_valid), .inval_addr(inval_addr),
+        .hbm_req_valid(hbm_req_valid), .hbm_req_ready(hbm_req_ready), .hbm_req_we(hbm_req_we),
+        .hbm_req_addr(hbm_req_addr), .hbm_req_wdata(hbm_req_wdata), .hbm_req_wmask(hbm_req_wmask),
+        .hbm_req_tag(hbm_req_tag), .hbm_rsp_valid(hbm_rsp_valid), .hbm_rsp_tag(hbm_rsp_tag),
+        .hbm_rsp_rdata(hbm_rsp_rdata),
+        .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
+        .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline)
+    );
+
+    chip_periph #(.NUM_HARTS(NUM_CORES), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
+                  .GPU_WIN_BYTES(GPU_WIN_BYTES)) u_periph (
+        .clk(clk), .rst_n(rst_sync_n),
+        .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
+        .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline),
+        .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
+        .gm_ack(gm_ack), .gm_rdata(gm_rdata),
+        .irq_msip(msip), .irq_mtip(mtip),
+        .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
+        .exit_valid(exit_valid), .exit_code(exit_code)
+    );
+
+    wire unused_ok = &{1'b0, g_pid, m_rdata[M-1:1], commit_valid[0]};
+endmodule : brians_chip
