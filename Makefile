@@ -13,7 +13,7 @@ CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wid
        rtl/cpu/fpu.sv rtl/cpu/rob_640.sv rtl/cpu/tlb_sv39.sv rtl/cpu/pmp_check.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
        rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
-CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/chip_periph.sv \
+CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
         rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
 RTL := $(CPU) $(GPU) $(CHIP)
 DEFS := +define+BRV_RESET_PC=64\'h1000
@@ -48,8 +48,12 @@ build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
 
-sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +maxcycles=50000000
+build/sw/irq_test.elf: sw/irq_test.S sw/link.ld
+	mkdir -p build/sw
+	$(RVGCC) $(RVFLAGS) -Wl,--no-warn-rwx-segments -T sw/link.ld $< -o $@
+
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:

@@ -64,7 +64,8 @@ module gpu_ctrl #(
     input  logic [NL-1:0]             l_gnt,
     input  logic [NL-1:0][511:0]      l_rline,
     // interrupts
-    output logic [NUM_HARTS-1:0]      irq_meip
+    output logic [NUM_HARTS-1:0]      irq_meip,
+    output logic                      irq_any         // an enabled interrupt is pending (PLIC source)
 );
     // ---------------- registers ----------------
     logic [15:0]           pid;
@@ -269,6 +270,7 @@ module gpu_ctrl #(
 
     wire any_irq = |(irq_pend & irq_en) || |(dma_irq_pend & dma_irq_en);
     assign irq_meip = any_irq ? hart_irq : '0;
+    assign irq_any  = any_irq;
 
     wire unused_ok = &{1'b0, gm_wmask[7:4], woff[63:30], woff[1:0], c_rd, GPU_WIN[0]};
 endmodule : gpu_ctrl

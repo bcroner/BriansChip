@@ -90,7 +90,8 @@ and copies results back. Each group's `done` raises an interrupt.
 | `0x0000_1000` | boot ROM (4 KB) |
 | `0x0010_0000` | test status (simulation, bring-up): `0x5555` pass, `(code << 16) \| 0x3333` fail |
 | `0x0200_0000` | CLINT: `msip` (+4 per hart), `mtimecmp` at `+0x4000` (+8 per hart), `mtime` at `+0xBFF8` |
-| `0x1000_0000` | UART: transmit register; line status at byte 5 |
+| `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU |
+| `0x1000_0000` | UART: 16550A, byte registers at offsets 0-7 |
 | `0x2000_0000` | GPU controller registers (below) |
 | `0x8000_0000` | HBM, 64 GB (cacheable) |
 | `0x100_0000_0000` | GPU group windows, 1 GB per group |
@@ -105,7 +106,7 @@ GPU controller (`rtl/chip/gpu_ctrl.sv`, C names in `sw/brc.h`):
 | `0x200 + 8k` | RESET, 1 = held in reset (all 1 at reset) |
 | `0x300 + 8k` | DONE (read) |
 | `0x400 + 8k` / `0x500 + 8k` | IRQ_EN / IRQ_PEND (write 1 to clear) |
-| `0x600` | HART_IRQ: harts that receive the GPU interrupt (MEIP) |
+| `0x600` | HART_IRQ: harts that receive the GPU interrupt directly as MEIP (bare metal; under an OS, use PLIC source 2) |
 | `0x608` / `0x610` | DMA_IRQ_EN / DMA_IRQ_PEND |
 | `0x1000 + 0x40c` | DMA channel c: SRC, DST, COUNT, GROUP, PID, RD_ADDR, RUN, STRIDE |
 | `0x1800 + 8c` | DMA channel c CTRL: write 1 load, 3 readback; read bit 0 busy, bit 1 done |
@@ -130,7 +131,7 @@ Needs Verilator 5, `gcc-riscv64-unknown-elf`, and git.
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
@@ -140,13 +141,32 @@ make test        # lint, build, sw, isa
 runs a program; `+gpu` compiles a 64-bit adder for each group and leaves the
 job table `sw/gpu_demo.c` reads at `0x9000_0000`.
 
+**Linux.** The chip has the same memory map as BriansRISCV's cluster (CLINT,
+PLIC, 16550 UART, RAM at `0x8000_0000`), so the OpenSBI + Linux image that
+BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here unchanged. So far
+it has been run to early kernel init: OpenSBI comes up on all four harts and
+the kernel sets up memory, the SBI console, the timer and the scheduler
+(`docs/linux-smp-partial-boot.log`, about 0.09 s of kernel time). A full boot
+has not been simulated yet: with an 8 KB L1D, no L2 and 100-cycle HBM, it
+needs several hundred million cycles, which is hours at this simulator's
+25,000 cycles per second. The command:
+
+```
+obj_dir/Vbrians_chip +bin=fw_payload.bin@0x80000000 +maxcycles=2000000000 +stall=0 +verbose \
+    '+input_after= # ' '+input=cat /proc/interrupts\n' +exit_on=TEXT
+```
+
+`+bin` loads a raw image, `+input` types into the UART once `+input_after`
+has appeared, `+exit_on` ends the run when the console prints TEXT, and
+`+stall=0` turns off the no-progress check (an idle kernel waits in WFI).
+
 Results (`+hbmlat=100`):
 
 | test | result |
 |---|---|
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
-| hello and smp_demo on 4 harts | pass |
+| hello and smp_demo on 4 harts; irq_test | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 
 Lint: `make lint` (everything, small) and `make lint-full` (all chip-level
@@ -156,7 +176,9 @@ needs more memory than a 16 GB machine has (they are 99.6% of the chip).
 
 ## Sources
 
-The CPU is BriansRISCV at d50cad2 (`rtl/cpu/`, with the changes above); the
+The CPU is BriansRISCV's core (`rtl/cpu/`, kept in step with it; the caches,
+tile and cluster are this chip's own), and `rtl/chip/plic.sv` and
+`rtl/chip/uart16550.sv` are BriansRISCV's; the
 groups and their compiler are BriansArch at 4df736b (`rtl/gpu/`, `sim/`).
 
 ## What a tape-out still needs

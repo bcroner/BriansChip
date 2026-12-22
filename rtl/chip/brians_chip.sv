@@ -49,6 +49,9 @@ module brians_chip
     // UART transmit (to the pad-side serializer)
     output logic                    uart_tx_valid,
     output logic [7:0]              uart_tx_data,
+    input  logic                    uart_rx_valid,  // a received byte (held until uart_rx_ready)
+    input  logic [7:0]              uart_rx_data,
+    output logic                    uart_rx_ready,
     // test status
     output logic                    exit_valid,
     output logic [63:0]             exit_code,
@@ -70,7 +73,11 @@ module brians_chip
     logic [63:0]         inval_addr;
 
     // ---------------- CPU ----------------
-    logic [NUM_CORES-1:0] msip, mtip, meip;
+    logic [NUM_CORES-1:0] msip, mtip, meip, gpu_meip, plic_meip, plic_seip;
+    logic                 gpu_irq;
+    // M-mode external interrupt: the PLIC's M context, or the GPU controller's
+    // own per-hart routing (register 0x600, for bare-metal use without the PLIC)
+    assign meip = plic_meip | gpu_meip;
     logic [63:0]          mtime;
     logic [DECODE_WIDTH-1:0] commit_valid [NUM_CORES];
     cpu_cluster #(.NUM_CORES(NUM_CORES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_cpu (
@@ -80,7 +87,7 @@ module brians_chip
         .gnt_i(m_gnt[0]), .rdata_i(m_rdata[0]), .rline_i(m_rline[0]),
         .inval_valid_i(inval_valid), .inval_addr_i(inval_addr),
         .irq_msip_i(msip), .irq_mtip_i(mtip), .irq_meip_i(meip),
-        .irq_seip_i('0), .mtime_i(mtime),     // no S-mode external interrupt source on this chip yet
+        .irq_seip_i(plic_seip), .mtime_i(mtime),
         .core_stall_o(core_stall), .commit_valid_o(commit_valid), .minstret_o(minstret)
     );
     assign m_wline[0] = '0;
@@ -118,7 +125,7 @@ module brians_chip
         .g_done(g_done),
         .l_req(m_req[M-1:1]), .l_we(m_we[M-1:1]), .l_line(m_line[M-1:1]), .l_addr(m_addr[M-1:1]),
         .l_wline(m_wline[M-1:1]), .l_lmask(m_lmask[M-1:1]), .l_gnt(m_gnt[M-1:1]), .l_rline(m_rline[M-1:1]),
-        .irq_meip(meip)
+        .irq_meip(gpu_meip), .irq_any(gpu_irq)
     );
     assign m_wdata[M-1:1] = '0;
     assign m_wmask[M-1:1] = '0;
@@ -149,7 +156,9 @@ module brians_chip
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
         .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
+        .gpu_irq(gpu_irq), .irq_meip(plic_meip), .irq_seip(plic_seip),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
+        .uart_rx_valid(uart_rx_valid), .uart_rx_data(uart_rx_data), .uart_rx_ready(uart_rx_ready),
         .exit_valid(exit_valid), .exit_code(exit_code)
     );
 

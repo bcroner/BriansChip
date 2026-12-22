@@ -1,6 +1,14 @@
 // BriansChip testbench (Verilator).
 //
 //   Vbrians_chip +elf=prog.elf [+elf=...] [+gpu] [+hbmlat=N] [+maxcycles=N] [+verbose]
+//   Vbrians_chip +bin=image@0x80000000 [+bin=...] [+input=TEXT] [+input_after=TEXT]
+//                [+exit_on=TEXT] [+stall=N] [+maxcycles=N] [+verbose]
+//
+// +bin loads raw images (several make one run; e.g. OpenSBI's fw_payload.bin).
+// +input types TEXT into the UART (\n for a newline) once +input_after has
+// appeared on the console (or at once). +exit_on ends the run as a pass when
+// the console prints TEXT. +stall=N fails a run in which no instruction
+// retires for N cycles (default 200000; 0 = never, for an idle OS).
 //
 // Each ELF runs on a fresh chip: the image is placed in the HBM model, reset is
 // released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
@@ -174,11 +182,40 @@ template <class T> static uint64_t get_field(const T& w, unsigned lo, unsigned n
 
 struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; };
 
-static Result run(const std::string& elf, bool gpu, uint64_t lat, uint64_t max_cycles, bool verbose) {
+struct Options {
+    bool gpu = false, verbose = false;
+    uint64_t lat = 100, max_cycles = 5000000, stall = 200000;
+    std::string input, input_after, exit_on;
+};
+
+static bool load_bin(const std::string& spec, Memory& mem) {
+    const size_t at = spec.rfind('@');
+    if (at == std::string::npos) return false;
+    const uint64_t addr = std::stoull(spec.substr(at + 1), nullptr, 0);
+    std::FILE* f = std::fopen(spec.substr(0, at).c_str(), "rb");
+    if (!f) return false;
+    std::vector<uint8_t> buf(1 << 20);
+    uint64_t a = addr;
+    size_t n;
+    while ((n = std::fread(buf.data(), 1, buf.size(), f)) > 0) { mem.write(a, buf.data(), n); a += n; }
+    std::fclose(f);
+    return addr >= RAM_BASE;
+}
+
+static Result run(const std::vector<std::string>& elfs, const std::vector<std::string>& bins, const Options& o) {
     Result r;
     Memory mem;
     uint64_t tohost = 0;
-    if (!load_elf(elf, mem, tohost)) { r.why = "cannot load " + elf; return r; }
+    const bool gpu = o.gpu, verbose = o.verbose;
+    const uint64_t lat = o.lat, max_cycles = o.max_cycles;
+    for (auto& e : elfs)
+        if (!load_elf(e, mem, tohost)) { r.why = "cannot load " + e; return r; }
+    for (auto& b : bins)
+        if (!load_bin(b, mem)) { r.why = "cannot load " + b + " (FILE@ADDR, ADDR in RAM)"; return r; }
+    std::string input = o.input;
+    for (size_t i; (i = input.find("\\n")) != std::string::npos;) input.replace(i, 2, "\n");
+    size_t input_pos = 0;
+    bool input_go = o.input_after.empty();
     std::mt19937_64 rng(2026);
     if (gpu) make_gpu_jobs(mem, rng);
 
@@ -250,7 +287,20 @@ static Result run(const std::string& elf, bool gpu, uint64_t lat, uint64_t max_c
         if (top->uart_tx_valid) {
             r.uart += char(top->uart_tx_data);
             if (verbose) { std::putchar(char(top->uart_tx_data)); std::fflush(stdout); }
+            if (!input_go && r.uart.size() >= o.input_after.size() &&
+                r.uart.compare(r.uart.size() - o.input_after.size(), std::string::npos, o.input_after) == 0)
+                input_go = true;
+            if (!o.exit_on.empty() && r.uart.size() >= o.exit_on.size() &&
+                r.uart.compare(r.uart.size() - o.exit_on.size(), std::string::npos, o.exit_on) == 0) {
+                r.pass = true;
+                r.cycles = cycle;
+                return r;
+            }
         }
+        // UART input: offer the next byte; it is taken when the UART is ready
+        if (top->uart_rx_valid && top->uart_rx_ready) ++input_pos;
+        top->uart_rx_valid = input_go && input_pos < input.size();
+        top->uart_rx_data  = input_pos < input.size() ? uint8_t(input[input_pos]) : 0;
         if (top->exit_valid) {
             r.pass = top->exit_code == 0;
             if (!r.pass) r.why = "test status reports failure code " + std::to_string(top->exit_code);
@@ -260,7 +310,9 @@ static Result run(const std::string& elf, bool gpu, uint64_t lat, uint64_t max_c
         uint64_t mi = 0;
         for (int h = 0; h < 4; ++h) mi += top->minstret[h];
         if (mi != last_minstret) { last_minstret = mi; last_progress = cycle; }
-        if (cycle - last_progress > 200000) { r.why = "no instruction retired for 200000 cycles"; r.cycles = cycle; return r; }
+        if (o.stall && cycle - last_progress > o.stall) {
+            r.why = "no instruction retired for " + std::to_string(o.stall) + " cycles"; r.cycles = cycle; return r;
+        }
     }
     r.why = "cycle limit reached";
     r.cycles = cycle;
@@ -269,27 +321,37 @@ static Result run(const std::string& elf, bool gpu, uint64_t lat, uint64_t max_c
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
-    std::vector<std::string> elfs;
-    bool gpu = false, verbose = false;
-    uint64_t lat = 100, max_cycles = 5000000;
+    std::vector<std::string> elfs, bins;
+    Options o;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a.rfind("+elf=", 0) == 0) elfs.push_back(a.substr(5));
-        else if (a == "+gpu") gpu = true;
-        else if (a == "+verbose") verbose = true;
-        else if (a.rfind("+hbmlat=", 0) == 0) lat = std::stoull(a.substr(8));
-        else if (a.rfind("+maxcycles=", 0) == 0) max_cycles = std::stoull(a.substr(11));
+        else if (a.rfind("+bin=", 0) == 0) bins.push_back(a.substr(5));
+        else if (a == "+gpu") o.gpu = true;
+        else if (a == "+verbose") o.verbose = true;
+        else if (a.rfind("+hbmlat=", 0) == 0) o.lat = std::stoull(a.substr(8));
+        else if (a.rfind("+maxcycles=", 0) == 0) o.max_cycles = std::stoull(a.substr(11));
+        else if (a.rfind("+stall=", 0) == 0) o.stall = std::stoull(a.substr(7));
+        else if (a.rfind("+input=", 0) == 0) o.input = a.substr(7);
+        else if (a.rfind("+input_after=", 0) == 0) o.input_after = a.substr(13);
+        else if (a.rfind("+exit_on=", 0) == 0) o.exit_on = a.substr(9);
     }
+    // each ELF is its own run; +bin images (with any ELFs given alongside) make one run
+    std::vector<std::vector<std::string>> runs;
+    if (bins.empty()) for (auto& e : elfs) runs.push_back({e});
+    else runs.push_back(elfs);
+    const bool verbose = o.verbose, gpu = o.gpu;
     int fails = 0;
-    for (auto& e : elfs) {
-        const Result r = run(e, gpu, lat, max_cycles, verbose);
+    for (auto& re : runs) {
+        const Result r = run(re, bins.empty() ? std::vector<std::string>{} : bins, o);
+        const std::string e = re.empty() ? bins[0] : re[0];
         std::string name = e.substr(e.find_last_of('/') + 1);
         std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : "FAIL", (unsigned long long)r.cycles,
                     r.why.empty() ? "" : "  ", r.why.c_str());
         if (!verbose && !r.uart.empty() && (gpu || !r.pass)) std::printf("%s", r.uart.c_str());
         fails += !r.pass;
     }
-    std::printf("%zu runs, %d failures\n", elfs.size(), fails);
+    std::printf("%zu runs, %d failures\n", runs.size(), fails);
     if (!fails) std::printf("ALL TESTS PASSED\n");
     return fails ? 1 : 0;
 }
