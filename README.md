@@ -6,7 +6,7 @@ with HBM.
 
 | block | at full size |
 |---|---|
-| CPU | 4 BriansRISCV cores: 10-wide out-of-order RV64IM, 640-entry ROB, TAGE; 32 KB L1I and 8 KB L1D each |
+| CPU | 4 BriansRISCV cores: 10-wide out-of-order RV64GC (IMAFDC) with M/S/U modes, Sv39 MMU and PMP, 640-entry ROB, TAGE; 32 KB L1I and 8 KB L1D each |
 | GPU | 256 BriansArch groups x 256 hierarchical units x 256 NAND gates = **16.8 million NAND gates**, 12 exports per cluster; each group has its own clock gate and reset |
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
 | memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
@@ -54,11 +54,21 @@ start of HBM (`0x8000_0000`). Software there was put in HBM by the boot flow
 **CPU on a real memory system.** BriansRISCV's cluster read an ideal memory
 in the same cycle. Here each core has an instruction cache (`l1i_cache.sv`);
 the fetch stage waits while it misses and ends a bundle where a cache line
-ends. The data cache keeps each bus transaction until memory answers, even if
+ends. A second lookup port supplies the upper half of a 32-bit instruction
+that continues into the next line or page (compressed code makes these
+common). The data cache keeps each bus transaction until memory answers, even if
 the core squashes the load, and drops a refill that a newer write touched.
 Stores from any core are broadcast to all caches; lines written by DMA arrive
-as invalidations. The CPU passes the official riscv-tests with HBM latencies
-from 1 to 300 cycles.
+as invalidations. Atomics (A extension) are performed by the cluster: it
+holds the fabric port, reads the doubleword, and writes the new value back,
+so no other hart's access comes between; LR/SC reservations are per 64-byte
+line and are cleared by other harts' writes and by DMA invalidations. The
+cores read the CLINT's `mtime` as their `time` CSR. The CPU passes the
+official riscv-tests with HBM latencies from 1 to 300 cycles.
+
+The core is kept in step with [BriansRISCV](https://github.com/bcroner/BriansRISCV),
+which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a verbatim
+copy of its core files, plus this chip's own L1I, L1D, tile and cluster.
 
 **Fabric.** The CPU port and every DMA lane is a master with one transaction
 in flight, so 65 masters keep up to 65 requests in flight. HBM writes are
@@ -121,7 +131,8 @@ make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
 make sw          # hello (4 harts), smp_demo, gpu_demo
-make isa         # official riscv-tests (rv64ui, rv64um, rv64mi)
+make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
+make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
 ```
 
@@ -133,7 +144,8 @@ Results (`+hbmlat=100`):
 
 | test | result |
 |---|---|
-| riscv-tests rv64ui, rv64um, rv64mi (82 programs) | all pass; also at HBM latency 1, 7 and 300 |
+| riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
+| Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
 | hello and smp_demo on 4 harts | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 

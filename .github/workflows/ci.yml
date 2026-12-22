@@ -28,5 +28,5 @@ jobs:
       - name: C programs (hello and smp_demo on 4 harts; the CPU runs GPU programs)
         run: make sw
 
-      - name: Official riscv-tests on the chip's CPU
+      - name: Official riscv-tests on the chip's CPU (rv64ui um ua uc uf ud mi si)
         run: make isa

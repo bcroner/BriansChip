@@ -1,9 +1,13 @@
 // BriansChip L1 instruction cache: direct-mapped, 64-byte lines.
 //
-// Fetch side: the words from fetch_addr_i to the end of its line (at most
-// DECODE_WIDTH of them), combinationally, with ready_o = hit. On a miss the
-// line is requested on the tile bus (held until granted) and installed when it
-// arrives; fetch retries. Every address is cacheable (the boot ROM too).
+// Fetch side (combinational): the words from the word-aligned fetch_addr_i
+// to the end of its line, at most DECODE_WIDTH + 1 of them (words_o says how
+// many), with ready_o = hit. A second lookup, addr2_i, supplies one word for
+// the upper half of an instruction that continues into the next line or page
+// (ready2_o = hit), when the core asks for it (req2_i). On a miss the line is
+// requested on the tile bus (held until granted) and installed when it
+// arrives; fetch waits. The main lookup's miss goes first. Every address is
+// cacheable (the boot ROM too).
 //
 // Coherence: a store snoop or a line invalidation to a cached line removes
 // it, and a refill that such a write touches while in flight is not installed.
@@ -18,9 +22,13 @@ module l1i_cache
     input  logic                    rst_n,
 
     input  logic [XLEN-1:0]         fetch_addr_i,
-    output logic [31:0]             rdata_o  [DECODE_WIDTH],
+    output logic [31:0]             rdata_o  [DECODE_WIDTH+1],
     output logic                    ready_o,
-    output logic [$clog2(DECODE_WIDTH+1)-1:0] count_o,
+    output logic [$clog2(DECODE_WIDTH+2)-1:0] words_o,
+    input  logic [XLEN-1:0]         addr2_i,
+    input  logic                    req2_i,
+    output logic [31:0]             rdata2_o,
+    output logic                    ready2_o,
 
     output logic                    bus_req_o,
     output logic [63:0]             bus_addr_o,
@@ -34,31 +42,36 @@ module l1i_cache
 );
     localparam int unsigned IB = $clog2(LINES);
     localparam int unsigned TB = 64 - 6 - IB;
-    localparam int unsigned CW = $clog2(DECODE_WIDTH + 1);
+    localparam int unsigned CW = $clog2(DECODE_WIDTH + 2);
 
     logic [LINES-1:0] valid;
     logic [TB-1:0]    tag  [LINES];
     logic [511:0]     data [LINES];
 
-    wire [IB-1:0] idx = fetch_addr_i[6 +: IB];
-    wire [TB-1:0] atg = fetch_addr_i[63 -: TB];
-    wire          hit = valid[idx] && tag[idx] == atg;
+    wire [IB-1:0] idx  = fetch_addr_i[6 +: IB];
+    wire [TB-1:0] atg  = fetch_addr_i[63 -: TB];
+    wire          hit  = valid[idx] && tag[idx] == atg;
+    wire [IB-1:0] idx2 = addr2_i[6 +: IB];
+    wire          hit2 = valid[idx2] && tag[idx2] == addr2_i[63 -: TB];
 
     always_comb begin
         int unsigned w0, left;
-        w0   = 32'(fetch_addr_i[5:2]);          // first 32-bit word in the line
-        left = 16 - w0;
-        count_o = CW'(left < DECODE_WIDTH ? left : DECODE_WIDTH);
-        for (int i = 0; i < int'(DECODE_WIDTH); i++)
-            rdata_o[i] = (w0 + 32'(i) < 16) ? data[idx][(w0 + 32'(i)) * 32 +: 32] : 32'h0000_0013;   // nop past the line
+        w0      = 32'(fetch_addr_i[5:2]);       // first 32-bit word in the line
+        left    = 16 - w0;
+        words_o = CW'(left < DECODE_WIDTH + 1 ? left : DECODE_WIDTH + 1);
+        for (int i = 0; i < int'(DECODE_WIDTH) + 1; i++)
+            rdata_o[i] = (w0 + 32'(i) < 16) ? data[idx][(w0 + 32'(i)) * 32 +: 32] : 32'h0000_0013;
+        rdata2_o = data[idx2][32'(addr2_i[5:2]) * 32 +: 32];
     end
-    assign ready_o = hit;
+    assign ready_o  = hit;
+    assign ready2_o = hit2;
 
     // refill in flight
     logic        pend, poison;
     logic [63:0] p_addr;
-    wire  [63:0] miss_addr = {fetch_addr_i[63:6], 6'd0};
-    assign bus_req_o  = pend || !hit;
+    wire  [63:0] miss_addr = !hit ? {fetch_addr_i[63:6], 6'd0} : {addr2_i[63:6], 6'd0};
+    wire         miss      = !hit || (req2_i && !hit2);
+    assign bus_req_o  = pend || miss;
     assign bus_addr_o = pend ? p_addr : miss_addr;
     wire touch = (snoop_valid_i && snoop_addr_i[63:6] == bus_addr_o[63:6]) ||
                  (inval_valid_i && inval_addr_i[63:6] == bus_addr_o[63:6]);

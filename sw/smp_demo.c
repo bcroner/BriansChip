@@ -16,7 +16,7 @@ static int is_prime(uint32_t n) {
     return 1;
 }
 
-__attribute__((interrupt("machine"))) static void on_trap(void) {
+__attribute__((interrupt("machine"), aligned(4))) static void on_trap(void) {
     uint64_t cause = CSRR(mcause);
     if ((int64_t)cause < 0 && (cause & 63) == 7) {
         ++ticks;

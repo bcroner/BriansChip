@@ -65,7 +65,7 @@ module rename_10wide
     endfunction
 
     function automatic logic needs_iq(input uop_class_e c);
-        return !(c inside {C_ECALL, C_EBREAK, C_MRET, C_FENCE, C_FENCEI, C_WFI, C_ILLEGAL});
+        return !(c inside {C_ECALL, C_EBREAK, C_MRET, C_SRET, C_SFENCE, C_FENCE, C_FENCEI, C_WFI, C_ILLEGAL, C_IWALK});
     endfunction
 
     // ---------------- combinational rename ----------------
