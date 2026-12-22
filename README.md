@@ -131,7 +131,8 @@ make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
 make sw          # hello (4 harts), smp_demo, gpu_demo
-make isa         # official riscv-tests: physical ui um ua uc uf ud mi si, Sv39 ui um ua uc uf ud
+make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
+make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
 ```
 
@@ -143,7 +144,8 @@ Results (`+hbmlat=100`):
 
 | test | result |
 |---|---|
-| riscv-tests rv64ui, rv64um, rv64mi (82 programs) | all pass; also at HBM latency 1, 7 and 300 |
+| riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
+| Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
 | hello and smp_demo on 4 harts | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 

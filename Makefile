@@ -4,7 +4,8 @@
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
 #   make sw          the C programs: hello (4 harts) and gpu_demo (CPU runs GPU programs)
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
-#                    physical rv64ui/um/ua/uc/uf/ud/mi/si and virtual-memory (Sv39) ui/um/ua/uc/uf/ud
+#                    rv64ui/um/ua/uc/uf/ud/mi/si
+#   make isa-vm      the Sv39 virtual-memory riscv-tests (ui/um/ua/uc/uf/ud; slow, needs picolibc)
 #   make test        all of the above but lint-full
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
@@ -28,7 +29,7 @@ RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
 SIM := obj_dir/Vbrians_chip
 
-.PHONY: lint lint-full build sw isa test clean
+.PHONY: lint lint-full build sw isa isa-vm test clean
 
 lint:
 	verilator --lint-only -Wall $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
@@ -61,12 +62,18 @@ isa: $(SIM) build/riscv-tests
 	  n=$$s-p-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
 	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -I../env/p -Imacros/scalar -T../env/p/link.ld $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
 	done; done
+	$(SIM) $$(for e in build/isa/*-p-*; do echo +elf=$$e; done) +maxcycles=2000000
+
+# Sv39 virtual-memory riscv-tests (user mode under the env's page tables). About
+# a million cycles each through the HBM model, so this is not part of make test.
+isa-vm: $(SIM) build/riscv-tests
+	mkdir -p build/isa
 	cd build/riscv-tests/isa && for s in rv64ui rv64um rv64ua rv64uc rv64uf rv64ud; do for f in $$s/*.S; do \
 	  n=$$s-v-$$(basename $$f .S); case " $(ISA_SKIP) " in *" $$n "*) continue;; esac; \
 	  $(RVGCC) $(RVFLAGS) -fvisibility=hidden -DENTROPY=0x$$(echo $$n | md5sum | cut -c 1-7) -std=gnu99 -O2 --specs=picolibc.specs \
 	    -I../env/v -Imacros/scalar -T../env/v/link.ld ../env/v/entry.S ../env/v/*.c $$f -o $(CURDIR)/build/isa/$$n || exit 1; \
 	done; done
-	$(SIM) $$(for e in build/isa/*; do echo +elf=$$e; done) +maxcycles=2000000
+	$(SIM) $$(for e in build/isa/*-v-*; do echo +elf=$$e; done) +maxcycles=4000000
 
 test: lint build sw isa
 
