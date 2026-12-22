@@ -5,8 +5,11 @@
 //                (code << 16) | 0x3333 = fail
 //   0x0200_0000  CLINT: msip (4 bytes per hart), mtimecmp at +0x4000 (8 bytes
 //                per hart), mtime at +0xBFF8
-//   0x1000_0000  UART (16550-style): transmit holding register; line status
-//                (byte 5) always reports transmitter empty
+//   0x0C00_0000  PLIC (SiFive register map; contexts 2h = hart h M mode,
+//                2h+1 = hart h S mode). Source 1: UART. Source 2: GPU
+//                (group-done or DMA interrupt pending and enabled).
+//   0x1000_0000  UART: 16550A (uart16550.sv; the Linux 8250 and OpenSBI
+//                drivers), byte registers at offsets 0-7
 //   0x2000_0000  GPU controller registers  } forwarded to gpu_ctrl
 //   GPU_WIN      GPU group windows         }
 // Anything else reads 0 and ignores writes.
@@ -42,9 +45,15 @@ module chip_periph #(
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
     output logic [63:0]          mtime_o,         // the CLINT time (the cores' time CSR)
+    input  logic                 gpu_irq,         // GPU interrupt pending (PLIC source 2)
+    output logic [NUM_HARTS-1:0] irq_meip,        // from the PLIC
+    output logic [NUM_HARTS-1:0] irq_seip,
     // devices
     output logic                 uart_tx_valid,
     output logic [7:0]           uart_tx_data,
+    input  logic                 uart_rx_valid,
+    input  logic [7:0]           uart_rx_data,
+    output logic                 uart_rx_ready,
     output logic                 exit_valid,
     output logic [63:0]          exit_code
 );
@@ -52,6 +61,7 @@ module chip_periph #(
     localparam logic [63:0] FINISHER = 64'h0010_0000;
     localparam logic [63:0] CLINT    = 64'h0200_0000;
     localparam logic [63:0] UART     = 64'h1000_0000;
+    localparam logic [63:0] PLIC     = 64'h0C00_0000;
 
     // boot ROM, for RAM_BASE = 0x8000_0000: addi t0, x0, 1 ; slli t0, t0, 31 ; jr t0
     localparam logic [31:0] ROM0 = 32'h0010_0293;   // addi t0, zero, 1
@@ -76,6 +86,31 @@ module chip_periph #(
     assign gm_wmask = io_wmask;
     assign io_ack   = io_req && (!is_gpu || gm_ack);
 
+    // UART and PLIC: one access per request (the fabric holds io_req for
+    // exactly one cycle when no wait is needed, as here)
+    wire         uart_sel = io_req && !io_line && io_addr >= UART && io_addr < UART + 64'h8;
+    wire         plic_sel = io_req && !io_line && io_addr >= PLIC && io_addr < PLIC + 64'h400_0000;
+    logic [63:0] uart_rdata, plic_rdata;
+    logic        uart_irq, u_tx_valid;
+    logic [7:0]  u_tx_data;
+    uart16550 u_uart (
+        .clk(clk), .rst_n(rst_n),
+        .req_i(uart_sel), .we_i(io_we), .wdata_i(io_wdata), .mask_i(io_wmask), .rdata_o(uart_rdata),
+        .irq_o(uart_irq), .tx_valid_o(u_tx_valid), .tx_data_o(u_tx_data),
+        .rx_valid_i(uart_rx_valid), .rx_data_i(uart_rx_data), .rx_ready_o(uart_rx_ready)
+    );
+    logic [31:1] plic_src;
+    always_comb begin
+        plic_src    = '0;
+        plic_src[1] = uart_irq;
+        plic_src[2] = gpu_irq;
+    end
+    plic #(.NSRC(31), .NHART(NUM_HARTS)) u_plic (
+        .clk(clk), .rst_n(rst_n),
+        .req_i(plic_sel), .we_i(io_we), .off_i(io_addr[25:0]), .wdata_i(io_wdata), .mask_i(io_wmask),
+        .rdata_o(plic_rdata), .src_i(plic_src), .meip_o(irq_meip), .seip_o(irq_seip)
+    );
+
     always_comb begin
         io_rline = '0;
         io_rdata = '0;
@@ -90,8 +125,10 @@ module chip_periph #(
             else if (coff < 64'hBFF8)
                 for (int h = 0; h < int'(NUM_HARTS); h++)
                     if (64'(h) == ((coff - 64'h4000) >> 3)) io_rdata = mtimecmp[h];
-        end else if (io_addr >= UART && io_addr < UART + 64'h100 && io_addr[7:3] == 5'd0) begin
-            io_rdata = 64'h60 << 40;   // line status: transmitter empty
+        end else if (io_addr >= UART && io_addr < UART + 64'h8) begin
+            io_rdata = uart_rdata;
+        end else if (io_addr >= PLIC && io_addr < PLIC + 64'h400_0000) begin
+            io_rdata = plic_rdata;
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
         end
@@ -111,7 +148,8 @@ module chip_periph #(
             for (int h = 0; h < int'(NUM_HARTS); h++) mtimecmp[h] <= '1;
         end else begin
             mtime         <= mtime + 64'd1;
-            uart_tx_valid <= 1'b0;
+            uart_tx_valid <= u_tx_valid;      // registered for the testbench
+            uart_tx_data  <= u_tx_data;
             exit_valid    <= 1'b0;
             if (io_req && io_we && !is_gpu && !io_line) begin
                 if (io_addr >= CLINT && io_addr < CLINT + 64'h1_0000) begin
@@ -124,9 +162,6 @@ module chip_periph #(
                                 for (int b = 0; b < 8; b++)
                                     if (io_wmask[b]) mtimecmp[h][b*8 +: 8] <= io_wdata[b*8 +: 8];
                     end
-                end else if (io_addr == UART && io_wmask[0]) begin
-                    uart_tx_valid <= 1'b1;
-                    uart_tx_data  <= io_wdata[7:0];
                 end else if (io_addr == FINISHER && io_wmask[0]) begin
                     if (io_wdata[15:0] == 16'h5555 || io_wdata[15:0] == 16'h3333) begin
                         exit_valid <= 1'b1;
