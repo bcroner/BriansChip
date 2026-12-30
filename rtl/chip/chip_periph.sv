@@ -41,6 +41,12 @@ module chip_periph #(
     output logic [7:0]           gm_wmask,
     input  logic                 gm_ack,
     input  logic [63:0]          gm_rdata,
+    // to BriansBonerCores MMIO accelerator (0x3000_2000)
+    output logic                 bm_req,
+    output logic                 bm_we,
+    output logic [7:0]           bm_addr,
+    output logic [31:0]          bm_wdata,
+    input  logic [31:0]          bm_rdata,
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
@@ -74,8 +80,13 @@ module chip_periph #(
     assign mtime_o = mtime;
     logic [63:0] mtimecmp [NUM_HARTS];
 
-    wire  is_gpu = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) ||
-                   (io_addr >= GPU_WIN  && io_addr < GPU_WIN + GPU_WIN_BYTES);
+    wire  is_gpu   = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) ||
+                     (io_addr >= GPU_WIN  && io_addr < GPU_WIN + GPU_WIN_BYTES);
+    wire  is_boner = (io_addr[63:8] == 56'h0000_0000_3000_20);
+    assign bm_req   = io_req && is_boner;
+    assign bm_we    = io_we;
+    assign bm_addr  = io_addr[7:0];
+    assign bm_wdata = io_wdata[31:0];
     wire  [63:0] coff = io_addr - CLINT;
 
     assign io_busy  = 1'b0;
@@ -131,6 +142,8 @@ module chip_periph #(
             io_rdata = plic_rdata;
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
+        end else if (is_boner) begin
+            io_rdata = {32'd0, bm_rdata};
         end
     end
 
