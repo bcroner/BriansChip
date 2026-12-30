@@ -15,7 +15,7 @@ CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wid
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
 CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
         rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
-BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
+BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_cdcl_dispatcher.sv rtl/boner/boner_cdcl_hbm_top.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
 DEFS := +define+BRV_RESET_PC=64\'h1000
 

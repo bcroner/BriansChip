@@ -32,5 +32,31 @@ int boner_run_selftest(void) {
     *BONER_HBM_CTRL  = 0x1U;
     while ((*BONER_HBM_STATUS & 0x1U) == 0U) {}
 
+    /* 7. Test Hardware CDCL Engine (0x80..0x9C): SAT with backjump */
+    uint32_t cdcl_sat[2];
+    cdcl_sat[0] = boner_pack_edge12(2, 1, 3, 1);
+    cdcl_sat[1] = boner_pack_edge12(2, 1, 3, 0);
+    boner_cdcl_upload_edges(0, cdcl_sat, 2);
+
+    uint32_t st = boner_cdcl_solve(3, 1, 0);
+    if ((st & BONER_CDCL_STAT_SAT) == 0U || *BONER_CDCL_CONFLICTS == 0U) {
+        return -3;
+    }
+    boner_cdcl_stop();
+
+    /* 8. Test Hardware CDCL Engine (0x80..0x9C): UNSAT exhaustion */
+    uint32_t cdcl_unsat[4];
+    cdcl_unsat[0] = boner_pack_edge12(2, 1, 3, 1);
+    cdcl_unsat[1] = boner_pack_edge12(2, 1, 3, 0);
+    cdcl_unsat[2] = boner_pack_edge12(2, 0, 3, 1);
+    cdcl_unsat[3] = boner_pack_edge12(2, 0, 3, 0);
+    boner_cdcl_upload_edges(0, cdcl_unsat, 4);
+
+    st = boner_cdcl_solve(3, 1, 0);
+    if ((st & BONER_CDCL_STAT_UNSAT) == 0U || *BONER_CDCL_CONFLICTS != 2U) {
+        return -4;
+    }
+    boner_cdcl_stop();
+
     return 0;
 }

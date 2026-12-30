@@ -1,6 +1,5 @@
 /* verilator lint_off UNUSEDSIGNAL */
 
-
 module boner_omnibus_mmio (
     input  logic        aclk,
     input  logic        aresetn,
@@ -22,7 +21,6 @@ module boner_omnibus_mmio (
     output logic        s_axi_rvalid,
     input  logic        s_axi_rready
 );
-    /*verilator hier_block*/
     wire _unused_wstrb = &{1'b0, s_axi_wstrb};
 
     logic        soft_rst_n, snoop_sticky, host_l1_we_pulse;
@@ -87,6 +85,53 @@ module boner_omnibus_mmio (
         .core_r10_flat(core_r10_flat), .core_halted(core_halted)
     );
 
+    // ---------------- Hardware CDCL Decision-Stack & 4K Clause Engine (0x80..0x9C) ----------------
+    logic [11:0]  cdcl_num_vars, cdcl_clause_widx;
+    logic [15:0]  cdcl_num_beats;
+    logic [27:0]  cdcl_base_addr;
+    logic         cdcl_solve_start;
+    logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven;
+    logic [31:0]  cdcl_conflict_count, cdcl_decision_count;
+
+    logic [511:0] cdcl_clause_ram [0:63];
+    logic         cdcl_hbm_req_valid, cdcl_hbm_rsp_valid;
+    logic [27:0]  cdcl_hbm_req_addr;
+    logic [511:0] cdcl_hbm_rsp_rdata;
+
+    always_ff @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            cdcl_hbm_rsp_valid <= 1'b0;
+            cdcl_hbm_rsp_rdata <= 512'd0;
+        end else begin
+            cdcl_hbm_rsp_valid <= cdcl_hbm_req_valid;
+            if (cdcl_hbm_req_valid) begin
+                cdcl_hbm_rsp_rdata <= cdcl_clause_ram[cdcl_hbm_req_addr[5:0]];
+            end
+        end
+    end
+
+    boner_cdcl_hbm_top #(
+        .CAW(28),
+        .MAX_DEPTH(64)
+    ) u_cdcl_top (
+        .clk              (aclk),
+        .rst_n            (aresetn & soft_rst_n),
+        .solve_start      (cdcl_solve_start),
+        .num_vars         (cdcl_num_vars),
+        .clause_base_addr (cdcl_base_addr),
+        .clause_num_beats (cdcl_num_beats),
+        .solve_busy       (cdcl_solve_busy),
+        .sat_found        (cdcl_sat_found),
+        .unsat_proven     (cdcl_unsat_proven),
+        .conflict_count   (cdcl_conflict_count),
+        .decision_count   (cdcl_decision_count),
+        .hbm_req_valid    (cdcl_hbm_req_valid),
+        .hbm_req_ready    (1'b1),
+        .hbm_req_addr     (cdcl_hbm_req_addr),
+        .hbm_rsp_valid    (cdcl_hbm_rsp_valid),
+        .hbm_rsp_rdata    (cdcl_hbm_rsp_rdata)
+    );
+
     wire aw_fire = s_axi_awvalid && s_axi_wvalid && !s_axi_bvalid;
     assign s_axi_awready = aw_fire; assign s_axi_wready = aw_fire; assign s_axi_bresp = 2'b00;
 
@@ -97,6 +142,8 @@ module boner_omnibus_mmio (
             host_l1_we_pulse <= 1'b0; dma_sram_widx <= 8'd0; dma_base_addr <= 16'd0;
             dma_edge_count <= 16'd0; dma_dst_vreg_base <= 5'd1; dma_core_mask <= 4'b0001; dma_start_pulse <= 1'b0;
             dma_done_sticky <= 1'b0; last_vreg_idx <= 5'd0; last_vreg_data <= 256'd0;
+            cdcl_num_vars <= 12'd2; cdcl_num_beats <= 16'd1; cdcl_base_addr <= 28'd0;
+            cdcl_solve_start <= 1'b0; cdcl_clause_widx <= 12'd0;
             s_axi_bvalid <= 1'b0;
         end else begin
             host_l1_we_pulse <= 1'b0; dma_start_pulse <= 1'b0;
@@ -119,6 +166,14 @@ module boner_omnibus_mmio (
                     8'h5C: if (s_axi_wdata[1]) dma_done_sticky <= 1'b0;
                     8'h60: dma_sram_widx    <= s_axi_wdata[7:0];
                     8'h64: begin dma_sram[dma_sram_widx] <= s_axi_wdata; dma_sram_widx <= dma_sram_widx + 8'd1; end
+                    8'h80: begin cdcl_num_vars <= s_axi_wdata[11:0]; cdcl_num_beats <= {4'd0, s_axi_wdata[27:16]}; end
+                    8'h84: cdcl_base_addr   <= s_axi_wdata[27:0];
+                    8'h88: cdcl_solve_start <= s_axi_wdata[0];
+                    8'h98: cdcl_clause_widx <= s_axi_wdata[11:0];
+                    8'h9C: begin
+                        cdcl_clause_ram[cdcl_clause_widx[9:4]][cdcl_clause_widx[3:0]*32 +: 32] <= s_axi_wdata;
+                        cdcl_clause_widx <= cdcl_clause_widx + 12'd1;
+                    end
                     default: ;
                 endcase
             end
@@ -141,6 +196,12 @@ module boner_omnibus_mmio (
                     8'h5C: s_axi_rdata <= {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
                     8'h70: s_axi_rdata <= last_vreg_data[31:0];
                     8'h74: s_axi_rdata <= last_vreg_data[63:32];
+                    8'h80: s_axi_rdata <= {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
+                    8'h84: s_axi_rdata <= {4'd0, cdcl_base_addr};
+                    8'h88: s_axi_rdata <= {31'd0, cdcl_solve_start};
+                    8'h8C: s_axi_rdata <= {cdcl_conflict_count[15:0], 13'd0, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
+                    8'h90: s_axi_rdata <= cdcl_decision_count;
+                    8'h94: s_axi_rdata <= cdcl_conflict_count;
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end
