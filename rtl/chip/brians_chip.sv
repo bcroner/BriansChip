@@ -145,6 +145,50 @@ module brians_chip
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
+    // ---------------- 512-Bit 4,096-Var HBM3 Clause Streamer (HBM Channel NCH-1) ----------------
+    logic [NCH-1:0]          fab_hbm_req_valid, fab_hbm_req_ready, fab_hbm_req_we, fab_hbm_rsp_valid;
+    logic [NCH-1:0][CAW-1:0] fab_hbm_req_addr;
+    logic [NCH-1:0][511:0]   fab_hbm_req_wdata;
+    logic [NCH-1:0][63:0]    fab_hbm_req_wmask;
+    logic [NCH-1:0][TW-1:0]  fab_hbm_req_tag;
+
+    logic           bhbm_start, bhbm_req_valid, bhbm_busy, bhbm_done, bhbm_conflict;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [31:0]    bhbm_base_addr;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [CAW-1:0] bhbm_req_addr;
+    logic [15:0]    bhbm_beats, bhbm_processed;
+
+    boner_hbm_streamer_4k #(.CAW(CAW)) u_boner_hbm4k (
+        .clk(clk), .rst_n(rst_sync_n),
+        .seed_we(1'b0), .seed_bank(4'd0), .seed_trues(256'd0), .seed_falses(256'd0),
+        .start(bhbm_start), .base_line_addr(CAW'(bhbm_base_addr)), .num_hbm_beats(bhbm_beats),
+        .hbm_req_valid(bhbm_req_valid), .hbm_req_ready(hbm_req_ready[NCH-1]),
+        .hbm_req_addr(bhbm_req_addr),
+        .hbm_rsp_valid(hbm_rsp_valid[NCH-1] && bhbm_busy),
+        .hbm_rsp_rdata(hbm_rsp_rdata[NCH-1]),
+        .busy(bhbm_busy), .done(bhbm_done), .contradiction(bhbm_conflict),
+        .beats_processed(bhbm_processed)
+    );
+
+    always_comb begin
+        hbm_req_valid     = fab_hbm_req_valid;
+        hbm_req_we        = fab_hbm_req_we;
+        hbm_req_addr      = fab_hbm_req_addr;
+        hbm_req_wdata     = fab_hbm_req_wdata;
+        hbm_req_wmask     = fab_hbm_req_wmask;
+        hbm_req_tag       = fab_hbm_req_tag;
+        fab_hbm_req_ready = hbm_req_ready;
+        fab_hbm_rsp_valid = hbm_rsp_valid;
+        if (bhbm_busy) begin
+            hbm_req_valid[NCH-1]     = bhbm_req_valid;
+            hbm_req_we[NCH-1]        = 1'b0;
+            hbm_req_addr[NCH-1]      = bhbm_req_addr;
+            hbm_req_tag[NCH-1]       = '0;
+            fab_hbm_req_ready[NCH-1] = 1'b0;
+            fab_hbm_rsp_valid[NCH-1] = 1'b0;
+        end
+    end
     // ---------------- fabric and devices ----------------
     logic        io_req, io_we, io_line, io_busy, io_ack;
     logic [63:0] io_addr, io_wdata, io_rdata;
@@ -155,9 +199,9 @@ module brians_chip
         .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
         .m_wline(m_wline), .m_lmask(m_lmask), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
         .inval_valid(inval_valid), .inval_addr(inval_addr),
-        .hbm_req_valid(hbm_req_valid), .hbm_req_ready(hbm_req_ready), .hbm_req_we(hbm_req_we),
-        .hbm_req_addr(hbm_req_addr), .hbm_req_wdata(hbm_req_wdata), .hbm_req_wmask(hbm_req_wmask),
-        .hbm_req_tag(hbm_req_tag), .hbm_rsp_valid(hbm_rsp_valid), .hbm_rsp_tag(hbm_rsp_tag),
+        .hbm_req_valid(fab_hbm_req_valid), .hbm_req_ready(fab_hbm_req_ready), .hbm_req_we(fab_hbm_req_we),
+        .hbm_req_addr(fab_hbm_req_addr), .hbm_req_wdata(fab_hbm_req_wdata), .hbm_req_wmask(fab_hbm_req_wmask),
+        .hbm_req_tag(fab_hbm_req_tag), .hbm_rsp_valid(fab_hbm_rsp_valid), .hbm_rsp_tag(hbm_rsp_tag),
         .hbm_rsp_rdata(hbm_rsp_rdata),
         .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline)
@@ -171,6 +215,8 @@ module brians_chip
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
         .bm_req(bm_req), .bm_we(bm_we), .bm_addr(bm_addr), .bm_wdata(bm_wdata), .bm_rdata(bm_rdata),
+        .bhbm_start(bhbm_start), .bhbm_base_addr(bhbm_base_addr), .bhbm_beats(bhbm_beats),
+        .bhbm_busy(bhbm_busy), .bhbm_done(bhbm_done), .bhbm_conflict(bhbm_conflict), .bhbm_processed(bhbm_processed),
         .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
         .gpu_irq(gpu_irq), .irq_meip(plic_meip), .irq_seip(plic_seip),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),

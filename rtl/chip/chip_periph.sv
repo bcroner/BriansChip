@@ -47,6 +47,14 @@ module chip_periph #(
     output logic [7:0]           bm_addr,
     output logic [31:0]          bm_wdata,
     input  logic [31:0]          bm_rdata,
+    // to 512-bit 4,096-var HBM3 Clause Streamer
+    output logic                 bhbm_start,
+    output logic [31:0]          bhbm_base_addr,
+    output logic [15:0]          bhbm_beats,
+    input  logic                 bhbm_busy,
+    input  logic                 bhbm_done,
+    input  logic                 bhbm_conflict,
+    input  logic [15:0]          bhbm_processed,
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
@@ -143,7 +151,10 @@ module chip_periph #(
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
         end else if (is_boner) begin
-            io_rdata = {32'd0, bm_rdata};
+            if (io_addr[7:0] == 8'h7C)
+                io_rdata = {32'd0, bhbm_processed, 13'd0, bhbm_conflict, bhbm_done, bhbm_busy};
+            else
+                io_rdata = {32'd0, bm_rdata};
         end
     end
 
@@ -153,6 +164,9 @@ module chip_periph #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             mtime         <= '0;
+            bhbm_start    <= 1'b0;
+            bhbm_base_addr<= 32'd0;
+            bhbm_beats    <= 16'd0;
             irq_msip      <= '0;
             uart_tx_valid <= 1'b0;
             uart_tx_data  <= '0;
@@ -161,6 +175,12 @@ module chip_periph #(
             for (int h = 0; h < int'(NUM_HARTS); h++) mtimecmp[h] <= '1;
         end else begin
             mtime         <= mtime + 64'd1;
+            bhbm_start    <= 1'b0;
+            if (io_req && io_we && is_boner && !io_line) begin
+                if (io_addr[7:0] == 8'h70) bhbm_base_addr <= io_wdata[31:0];
+                if (io_addr[7:0] == 8'h74) bhbm_beats     <= io_wdata[15:0];
+                if (io_addr[7:0] == 8'h78) bhbm_start     <= io_wdata[0];
+            end
             uart_tx_valid <= u_tx_valid;      // registered for the testbench
             uart_tx_data  <= u_tx_data;
             exit_valid    <= 1'b0;
