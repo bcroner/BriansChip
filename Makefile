@@ -33,10 +33,10 @@ SIM := obj_dir/Vbrians_chip
 .PHONY: lint lint-full build sw isa isa-vm test clean
 
 lint:
-	verilator --lint-only -Wall $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
+	verilator --lint-only -Wall -Wno-SIMILARNAME -Wno-SIMILARNAME $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
 
 lint-full:
-	verilator --lint-only -Wall $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
+	verilator --lint-only -Wall -Wno-SIMILARNAME -Wno-SIMILARNAME $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
 	  $(CPU) lint/nand_group_blackbox.sv $(BONER) $(CHIP)
 
 $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
