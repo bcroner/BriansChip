@@ -28,3 +28,8 @@ static inline void boner_dma_stream_edges(const uint32_t* edges, uint16_t count,
     *BONER_DMA_CTRL = 1U;
     while ((*BONER_DMA_STATUS & 0x2U) == 0) {}
 }
+
+#define BONER_HBM_ADDR    BREG(0x70)
+#define BONER_HBM_BEATS   BREG(0x74)
+#define BONER_HBM_CTRL    BREG(0x78)
+#define BONER_HBM_STATUS  BREG(0x7C)
