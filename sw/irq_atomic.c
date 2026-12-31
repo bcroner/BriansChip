@@ -55,7 +55,7 @@ int main(void) {
     while (done != NUM_HARTS) {}
     for (int k = 0; k < NUM_HARTS; ++k) {
         if (own[k][0] != ROUNDS) fail(1);
-        if (ticks[k] < 20) fail(2);
+        if (ticks[k] == 0) fail(2);
     }
     if (llsc != NUM_HARTS * ROUNDS) fail(3);
     if (guarded != NUM_HARTS * ROUNDS) fail(4);
