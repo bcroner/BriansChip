@@ -128,9 +128,14 @@ the one drawn by one.
 
 ## Not done yet
 
-- **Package 1's other three dies have no links in RTL.** In the simulation, requests to them read all ones.
+- **Package 1's own links are being built separately.** Two branches of bcroner/BriansBonerCores, `finish-package-links` and
+  `package-links-and-gc-core`, each join its four dies, with block transfers and interrupts between dies. Neither
+  is merged, and neither uses this package's messages, so the two packages still have to be fitted
+  together. In the simulation here, requests to dies 0, 1 and 3 read all ones.
 - **Real links.** Bandwidth here is one doubleword per round trip per die. A product needs PCIe or UCIe IP, and block transfers (DMA)
   between dies.
+- **3SAT on BriansOmnibus.** Its built-in accelerator's search engine needs a memory port that is not connected on
+  these dies. Use BriansSupercompute or the BriansArch die's copy.
 - **Interrupts between dies.** Programs wait on memory or registers.
 - **Linux.** BriansOmnibus has no supervisor mode or page tables, so package 2 runs bare-metal programs. Linux
   runs on the BriansRISCV cores in package 1.

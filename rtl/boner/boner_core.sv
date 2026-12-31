@@ -5,7 +5,7 @@ module boner_core #(
 )(
     input  logic        clk,
     input  logic        rst_n,
-    input  logic        irq_sched,
+    input  logic        irq_sched,     // interrupt, taken once per rising edge
     // run control: while run is 0 the core holds at pc 0 (and leaves halt);
     // when it is 1 the core executes until it halts (ECALL/EBREAK)
     input  logic        run,
@@ -138,21 +138,24 @@ module boner_core #(
         endcase
     end
 
+    logic irq_seen;       // the level has been taken (else mepc would be lost the next cycle)
     integer i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pc <= 64'd0; mepc <= 64'd0; mcause <= 64'd0;
             mtvec <= 64'h0000_0000_0000_03C0;
-            cycle_count <= 64'd0; halted <= 1'b0;
+            cycle_count <= 64'd0; halted <= 1'b0; irq_seen <= 1'b0;
             for (i = 0; i < 32; i = i + 1) begin regs[i] <= 64'd0; vregs[i] <= 256'd0; end
         end else begin
             if (ext_vreg_we && ext_vreg_idx != 5'd0) vregs[ext_vreg_idx] <= ext_vreg_wdata;
+            if (!irq_sched) irq_seen <= 1'b0;
             if (!run) begin
                 pc <= 64'd0; halted <= 1'b0; cycle_count <= 64'd0;
             end else if (!halted) begin
             cycle_count <= cycle_count + 64'd1;
             regs[0] <= 64'd0; vregs[0] <= 256'd0;
-            if (irq_sched) begin
+            if (irq_sched && !irq_seen) begin
+                irq_seen <= 1'b1;
                 mepc <= pc; mcause <= CAUSE_TIMER; pc <= mtvec;
             end else begin
                 case (opcode)

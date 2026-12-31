@@ -140,7 +140,11 @@ module omnibus_soc #(
         .s_axi_bresp(bn_bresp), .s_axi_bvalid(bn_bvalid), .s_axi_bready(1'b1),
         .s_axi_araddr(io_addr[7:0]), .s_axi_arvalid(bn_go && !io_we), .s_axi_arready(bn_arready),
         .s_axi_rdata(bn_rdata), .s_axi_rresp(bn_rresp), .s_axi_rvalid(bn_rvalid), .s_axi_rready(1'b1),
-        .c_raddr(8'd0), .c_rdata(bn_c_unused)
+        .c_raddr(8'd0), .c_rdata(bn_c_unused),
+        // the search engine's clause port: not connected on this die
+        /* verilator lint_off PINCONNECTEMPTY */
+        .e_req_valid(), .e_req_ready('0), .e_req_addr(), .e_rsp_valid('0), .e_rsp_rdata('0), .e_flush()
+        /* verilator lint_on PINCONNECTEMPTY */
     );
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)      bn_sent <= 1'b0;

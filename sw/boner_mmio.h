@@ -40,6 +40,8 @@
 #define BONER_CDCL_CLAUSE_IDX   BREG(0x98)
 #define BONER_CDCL_CLAUSE_DATA  BREG(0x9C)
 
+#define BONER_CDCL_FROM_HBM     (1U << 31)   /* in base_addr: clauses from HBM channel NCH-1, not the 64-line table */
+
 #define BONER_CDCL_STAT_BUSY    0x1U
 #define BONER_CDCL_STAT_SAT     0x2U
 #define BONER_CDCL_STAT_UNSAT   0x4U
@@ -71,7 +73,7 @@ static inline void boner_cdcl_upload_edges(uint16_t word_offset, const uint32_t*
 }
 
 static inline uint32_t boner_cdcl_solve(uint16_t num_vars, uint16_t num_beats, uint32_t base_addr) {
-    *BONER_CDCL_BASE_ADDR = base_addr & 0x0FFFFFFFU;
+    *BONER_CDCL_BASE_ADDR = base_addr & (BONER_CDCL_FROM_HBM | 0x0FFFFFFFU);
     *BONER_CDCL_CFG       = (uint32_t)(num_vars & 0xFFFU) | ((uint32_t)(num_beats & 0xFFFU) << 16);
     *BONER_CDCL_CTRL      = 1U;
     uint32_t st;
@@ -81,8 +83,18 @@ static inline uint32_t boner_cdcl_solve(uint16_t num_vars, uint16_t num_beats, u
     return st;
 }
 
+/* Ends a search (finished or not); the registers can be changed on return. */
 static inline void boner_cdcl_stop(void) {
     *BONER_CDCL_CTRL = 0U;
+    while (*BONER_CDCL_STATUS & BONER_CDCL_STAT_BUSY) {}
+}
+
+/* ---- clause lines in HBM, for the streamer and the search engine ---- */
+
+/* Address of line `line` of HBM channel NCH-1, the channel both read. */
+static inline volatile uint32_t* boner_hbm_line(uint32_t line) {
+    const uint64_t nch = *BONER_HBM_NCH;
+    return (volatile uint32_t*)(0x80000000UL + (((uint64_t)line * nch + nch - 1U) << 6));
 }
 
 /* ---- the four accelerator cores ---- */

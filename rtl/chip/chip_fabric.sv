@@ -28,7 +28,7 @@ module chip_fabric #(
     parameter int unsigned CAW       = 32,         // channel line-address width
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,
-    localparam int unsigned TW       = (M > 1) ? $clog2(M) : 1
+    parameter int unsigned TW        = (M > 1) ? $clog2(M) : 1   // request tag width (may leave room for other tags)
 )(
     input  logic                  clk,
     input  logic                  rst_n,

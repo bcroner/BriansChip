@@ -2,7 +2,8 @@
 #   make lint        Verilator lint of the whole chip, all warnings (small configuration)
 #   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
-#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, boner_demo (3SAT accelerator), gpu_demo
+#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, boner_demo, boner_selftest
+#                    and boner_stress (3SAT accelerator), gpu_demo
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
 #   make isa-vm      the Sv39 virtual-memory riscv-tests (ui/um/ua/uc/uf/ud; slow, needs picolibc)
@@ -15,7 +16,7 @@ CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wid
        rtl/cpu/fpu.sv rtl/cpu/rob_640.sv rtl/cpu/tlb_sv39.sv rtl/cpu/pmp_check.sv rtl/cpu/riscv_mclass_top.sv rtl/cpu/l1d_cache.sv rtl/cpu/l1i_cache.sv \
        rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
-CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
+CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/hbm_share.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
         rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
 BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_cdcl_dispatcher.sv rtl/boner/boner_cdcl_hbm_top.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
@@ -49,8 +50,18 @@ lint-full:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
 	  $(CPU) lint/nand_group_blackbox.sv $(BONER) $(CHIP)
 
-$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
-	verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
+# macOS: Verilator needs a bigger stack than the main thread gets there
+ifeq ($(shell uname -s),Darwin)
+VLTOOL := build/verilator_64m
+VLENV  := VERILATOR_BIN=$(CURDIR)/$(VLTOOL)
+VLBIN  ?= $(shell p=$$(brew --prefix verilator 2>/dev/null)/bin/verilator_bin; [ -x $$p ] && echo $$p || command -v verilator_bin)
+endif
+build/verilator_64m: tools/verilator_64m.c
+	mkdir -p build
+	$(CC) -O2 -Wall -DVERILATOR_BIN_PATH='"$(VLBIN)"' $< -o $@ -lpthread
+
+$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp $(VLTOOL)
+	$(VLENV) verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
 build: $(SIM)
@@ -63,8 +74,8 @@ build/sw/irq_test.elf: sw/irq_test.S sw/link.ld
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -Wl,--no-warn-rwx-segments -T sw/link.ld $< -o $@
 
-sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +maxcycles=50000000
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf build/sw/boner_stress.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +elf=build/sw/boner_stress.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:
