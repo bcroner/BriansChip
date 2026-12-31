@@ -14,8 +14,8 @@
 // Long runs (builds with TB_SAVABLE: make boot-sim): +save=FILE writes the whole
 // machine (chip, HBM, console) to FILE every +save_every=N cycles, keeping the
 // one before as FILE.1, and on SIGINT, SIGTERM or SIGHUP, which then end the run with
-// exit status 3. +restore=FILE goes on from there, cycle for cycle; it takes a
-// file of the same build only.
+// exit status 3. +restore=FILE goes on from there, cycle for cycle (no +elf or
+// +bin needed); it takes a file of the same build only.
 //
 // Each ELF runs on a fresh chip: the image is placed in the HBM model, reset is
 // released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
@@ -435,13 +435,13 @@ int main(int argc, char** argv) {
     if (!o.save.empty()) { std::signal(SIGINT, on_stop); std::signal(SIGTERM, on_stop); std::signal(SIGHUP, on_stop); }
     // each ELF is its own run; +bin images (with any ELFs given alongside) make one run
     std::vector<std::vector<std::string>> runs;
-    if (bins.empty()) for (auto& e : elfs) runs.push_back({e});
+    if (bins.empty() && o.restore.empty()) for (auto& e : elfs) runs.push_back({e});
     else runs.push_back(elfs);
     const bool verbose = o.verbose, gpu = o.gpu;
     int fails = 0;
     for (auto& re : runs) {
         const Result r = run(re, bins.empty() ? std::vector<std::string>{} : bins, o);
-        const std::string e = re.empty() ? bins[0] : re[0];
+        const std::string e = !re.empty() ? re[0] : !bins.empty() ? bins[0] : o.restore;
         std::string name = e.substr(e.find_last_of('/') + 1);
         std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : "FAIL", (unsigned long long)r.cycles,
                     r.why.empty() ? "" : "  ", r.why.c_str());
@@ -450,6 +450,7 @@ int main(int argc, char** argv) {
         fails += !r.pass;
     }
     std::printf("%zu runs, %d failures\n", runs.size(), fails);
+    if (runs.empty()) return 2;   // nothing ran: not a pass
     if (!fails) std::printf("ALL TESTS PASSED\n");
     return fails ? 1 : 0;
 }

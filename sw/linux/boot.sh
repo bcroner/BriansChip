@@ -62,6 +62,8 @@ rm -f $R/status
 ) | tee $R/console.log
 rm -f $R/pid
 rc=$(cat $R/status)
+# a pass is the shell's own answer on the console, not only an exit code
+if [ "$rc" = 0 ] && ! grep -q '^BOOT_4_HARTS' $R/console.log; then rc=1; fi
 case $rc in
     0) touch $R/passed; echo "Linux booted to a shell on 4 harts. Console: $R/console.log";;
     3) echo "Saved. Run the same command to go on.";;
