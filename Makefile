@@ -27,7 +27,8 @@ SIMP := -GGROUPS=2 -GUNITS=32 -GNCH=4 -GDMA_CH=2 -GLANES=4
 SIMD := -DTB_GROUPS=2 -DTB_UNITS=32 -DTB_NCH=4 -DTB_TW=4
 
 JOBS  ?= 2
-RVGCC ?= riscv64-unknown-elf-gcc
+# Ubuntu's name for the compiler, or Homebrew's
+RVGCC ?= $(shell command -v riscv64-unknown-elf-gcc >/dev/null 2>&1 && echo riscv64-unknown-elf-gcc || echo riscv64-elf-gcc)
 RVFLAGS := -march=rv64imafdc_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
 RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
@@ -43,18 +44,14 @@ lint-full:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
 	  $(CPU) lint/nand_group_blackbox.sv $(BONER) $(CHIP)
 
-# macOS: Verilator needs a bigger stack than the main thread gets there
-ifeq ($(shell uname -s),Darwin)
-VLTOOL := build/verilator_64m
-VLENV  := VERILATOR_BIN=$(CURDIR)/$(VLTOOL)
-VLBIN  ?= $(shell p=$$(brew --prefix verilator 2>/dev/null)/bin/verilator_bin; [ -x $$p ] && echo $$p || command -v verilator_bin)
-endif
-build/verilator_64m: tools/verilator_64m.c
-	mkdir -p build
-	$(CC) -O2 -Wall -DVERILATOR_BIN_PATH='"$(VLBIN)"' $< -o $@ -lpthread
-
-$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp $(VLTOOL)
-	$(VLENV) verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
+# Verilator 5.054 crashes (endless recursion in its expand step) on the GPU
+# unit's switch. Try one unit first, about a second, and leave that step out
+# only where it crashes.
+$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
+	@mkdir -p build
+	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier rtl/gpu/nand_unit_hier.sv >build/probe.log 2>&1; \
+	  then : > build/vlflags; else echo "-fno-expand" > build/vlflags; echo "this Verilator crashes on the GPU unit: building with -fno-expand"; fi
+	verilator -O2 $$(cat build/vlflags) --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
 build: $(SIM)
