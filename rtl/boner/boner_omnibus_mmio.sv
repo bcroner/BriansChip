@@ -93,7 +93,7 @@ module boner_omnibus_mmio (
     logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven;
     logic [31:0]  cdcl_conflict_count, cdcl_decision_count;
 
-    logic [511:0] cdcl_clause_ram [0:63];
+    logic [511:0] cdcl_clause_ram [0:7];
     logic         cdcl_hbm_req_valid, cdcl_hbm_rsp_valid;
     logic [27:0]  cdcl_hbm_req_addr;
     logic [511:0] cdcl_hbm_rsp_rdata;
@@ -105,14 +105,14 @@ module boner_omnibus_mmio (
         end else begin
             cdcl_hbm_rsp_valid <= cdcl_hbm_req_valid;
             if (cdcl_hbm_req_valid) begin
-                cdcl_hbm_rsp_rdata <= cdcl_clause_ram[cdcl_hbm_req_addr[5:0]];
+                cdcl_hbm_rsp_rdata <= cdcl_clause_ram[cdcl_hbm_req_addr[2:0]];
             end
         end
     end
 
     boner_cdcl_hbm_top #(
         .CAW(28),
-        .MAX_DEPTH(64)
+        .MAX_DEPTH(16)
     ) u_cdcl_top (
         .clk              (aclk),
         .rst_n            (aresetn & soft_rst_n),
@@ -171,7 +171,7 @@ module boner_omnibus_mmio (
                     8'h88: cdcl_solve_start <= s_axi_wdata[0];
                     8'h98: cdcl_clause_widx <= s_axi_wdata[11:0];
                     8'h9C: begin
-                        cdcl_clause_ram[cdcl_clause_widx[9:4]][cdcl_clause_widx[3:0]*32 +: 32] <= s_axi_wdata;
+                        cdcl_clause_ram[cdcl_clause_widx[6:4]][cdcl_clause_widx[3:0]*32 +: 32] <= s_axi_wdata;
                         cdcl_clause_widx <= cdcl_clause_widx + 12'd1;
                     end
                     default: ;

@@ -165,7 +165,7 @@ module brians_chip
         .start(bhbm_start), .base_line_addr(CAW'(bhbm_base_addr)), .num_hbm_beats(bhbm_beats),
         .hbm_req_valid(bhbm_req_valid), .hbm_req_ready(hbm_req_ready[NCH-1]),
         .hbm_req_addr(bhbm_req_addr),
-        .hbm_rsp_valid(hbm_rsp_valid[NCH-1] && bhbm_busy),
+        .hbm_rsp_valid(hbm_rsp_valid[NCH-1]),
         .hbm_rsp_rdata(hbm_rsp_rdata[NCH-1]),
         .busy(bhbm_busy), .done(bhbm_done), .contradiction(bhbm_conflict),
         .beats_processed(bhbm_processed)

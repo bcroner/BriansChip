@@ -40,7 +40,7 @@ lint-full:
 	  $(CPU) lint/nand_group_blackbox.sv $(BONER) $(CHIP)
 
 $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
-	verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
+	VERILATOR_BIN=$(CURDIR)/tools/verilator_64m verilator -O2 --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
 build: $(SIM)
@@ -53,8 +53,8 @@ build/sw/irq_test.elf: sw/irq_test.S sw/link.ld
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -Wl,--no-warn-rwx-segments -T sw/link.ld $< -o $@
 
-sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +maxcycles=50000000
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:
