@@ -1,5 +1,5 @@
 // AGI die firmware for the eight-die test: BriansBonerCores' sw/pkg_agi.c, and
-// answers to package 2, whose doorbells arrive as BriansArch's.
+// answers to package 2, whose doorbells arrive under this die's own number.
 #include "brv.h"
 #include "agi.h"
 #include "link.h"
@@ -27,15 +27,15 @@ int main(void) {
             __asm__ volatile("fence");
             *LINK_BELL(DIE_CPU) = shared[0];
         }
-        if (*LINK_PEND & 8) {                                 // a pointer from BriansOmnibus 0
-            *LINK_PEND = 8;
-            volatile uint64_t* q = (volatile uint64_t*)*LINK_MBOX(DIE_ARCH);
+        if (*LINK_PEND & 2) {                                 // a pointer from BriansOmnibus 0
+            *LINK_PEND = 2;
+            volatile uint64_t* q = (volatile uint64_t*)*LINK_MBOX(DIE_AGI);
             uint64_t s = 0;
             for (int i = 0; i < 8; ++i) s += q[i];
             reply[0] = s;
             reply[1] = ++count;
             // one line, straight into the other package's memory
-            if (link_dma(DMA_PUSH, DIE_ARCH, (uint64_t)reply, GLOBAL(N_OMNI0) + BOX_AGI, 16)) fail(1);
+            if (link_dma(DMA_PUSH, DIE_CPU, (uint64_t)reply, GLOBAL(N_OMNI0) + BOX_AGI, 16)) fail(1);
         }
     }
 }

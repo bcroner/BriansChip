@@ -1,4 +1,4 @@
-// BriansOmnibus instruction decoder: RV64IMAFD + Zicsr + Zifencei, the
+// BriansOmnibus instruction decoder: RV64IMAFD (compressed code arrives expanded) + Zicsr + Zifencei, the
 // vector subset of omnibus_vector_unit.sv, and the X-Omnibus custom-0 ops.
 //
 // X-Omnibus (opcode 0x0B, R-type). Results are zero-extended from the operand size.
@@ -117,7 +117,9 @@ module omnibus_decoder (
                 cls = C_SYS;
                 if (funct3 == 3'b000) begin
                     illegal = (inst != 32'h0000_0073) && (inst != 32'h0010_0073) &&    // ecall, ebreak
-                              (inst != 32'h3020_0073) && (inst != 32'h1050_0073);      // mret, wfi
+                              (inst != 32'h3020_0073) && (inst != 32'h1020_0073) &&    // mret, sret
+                              (inst != 32'h1050_0073) &&                               // wfi
+                              !(funct7 == 7'b0001001 && rd == 5'd0);                   // sfence.vma
                 end else begin
                     illegal = (funct3 == 3'b100);
                     use_rs1 = !funct3[2]; writes_rd = 1'b1; late_result = 1'b1;

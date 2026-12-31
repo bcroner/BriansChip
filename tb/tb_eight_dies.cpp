@@ -3,10 +3,14 @@
 // repository, joined by the package-to-package link here.
 //
 //   Veight cpu.elf agi.elf omni0.elf omni1.elf [+lat=N] [+jitter=N] [+pkglat=N] [+ppm=FILE] [+maxcycles=N]
+//          [+quiet]
 //
 // Passes when the CPU die's and both BriansOmnibus dies' programs pass, the two
 // decoded screens show exactly what is in memory and equal each other, and
 // their bottom rows are the pixels the CPU die sent.
+//
+// +quiet switches the AGI, Supercompute and BriansArch dies off and checks screen
+// 0 alone, which then shows a frame made by the CPU die.
 #include "Vbonercores_pkg.h"
 #include "Vpackage2.h"
 #include "verilated.h"
@@ -113,11 +117,13 @@ int main(int argc, char** argv) {
     std::vector<std::string> elf;
     std::string ppm;
     uint64_t lat = 60, jitter = 40, pkglat = 20, maxc = 20000000;
+    bool quiet = false;
     for (int i = 1; i < argc; ++i) {
         const std::string s = argv[i];
         auto num = [&](const char* k, uint64_t& v) { if (s.rfind(k, 0) == 0) v = std::stoull(s.substr(std::strlen(k))); };
         num("+lat=", lat); num("+jitter=", jitter); num("+pkglat=", pkglat); num("+maxcycles=", maxc);
         if (s.rfind("+ppm=", 0) == 0) ppm = s.substr(5);
+        if (s == "+quiet") quiet = true;
         if (s[0] != '+') elf.push_back(s);
     }
     std::array<Memory, NMEM> mem;
@@ -149,6 +155,8 @@ int main(int argc, char** argv) {
 
     a->cpu_req_ready = a->agi_req_ready = (1u << NCH) - 1;
     b->mem_req_ready = 0xFFFF;
+    a->x_up = 1;
+    a->die_on = quiet ? 1 : 0xF;
     a->rst_n = b->rst_n = 0;
     for (int i = 0; i < 8; ++i) { a->clk = b->clk = i & 1; a->eval(); b->eval(); }
     a->clk = b->clk = 0;
@@ -204,7 +212,16 @@ int main(int argc, char** argv) {
         if (ended && cyc > ended + 100) break;
     }
     if (ok && !ended) fail("cycle limit");
-    if (ok) {
+    if (ok && quiet) {
+        int wrong = 0, other = 0;
+        for (int i = 0; i < W * H && scr[0].frames; ++i) {
+            wrong += scr[0].last[size_t(i)] != (mem[GFX0].r32(FRAME + 4 * uint64_t(i)) & 0xFFFFFF);
+            other += scr[0].last[size_t(i)] != (BAND_PIXEL(i) & 0xFFFFFF);
+        }
+        std::printf("screen 0: %zu frames; pixels unlike memory %d, unlike the CPU die's frame %d\n", scr[0].frames, wrong, other);
+        if (scr[0].frames < 2 || wrong || other) fail("the picture is wrong");
+        if (mem[AGI].reads || mem[AGI].writes) fail("the AGI die is off but used its memory");
+    } else if (ok) {
         int wrong = 0, diff = 0, band = 0, red = 0, green = 0;
         for (int s = 0; s < 2; ++s) {
             if (scr[s].frames < 2) { fail("screen " + std::to_string(s) + " showed no complete frames"); return 1; }
@@ -229,7 +246,7 @@ int main(int argc, char** argv) {
     std::printf("package link: %llu requests from package 2, %llu from package 1\nmemory reads/writes:",
                 (unsigned long long)q21.count, (unsigned long long)q12.count);
     for (int m = 0; m < NMEM; ++m) std::printf(" %s %llu/%llu", NAME[m], (unsigned long long)mem[size_t(m)].reads, (unsigned long long)mem[size_t(m)].writes);
-    std::printf("\neight dies, memory %llu-%llu cycles, package link %llu: %s after %llu cycles\n", (unsigned long long)lat,
+    std::printf(quiet ? "\nCPU die and package 2 alone, memory" : "\neight dies, memory"); std::printf(" %llu-%llu cycles, package link %llu: %s after %llu cycles\n", (unsigned long long)lat,
                 (unsigned long long)(lat + jitter), (unsigned long long)pkglat, ok ? "PASS" : "FAIL", (unsigned long long)cyc);
     return ok ? 0 : 1;
 }

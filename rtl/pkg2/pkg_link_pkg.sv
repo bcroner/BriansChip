@@ -9,7 +9,7 @@
 //   space 0  memory and whatever else the die has on its own address map
 //   space 1  package 1 dies: accelerator registers. BriansOmnibus, from its own
 //            cores only: this die's copy engine (pkg_dma.sv)
-//   space 2  package 1 dies: doorbell; the value lands in the die's mailbox 3
+//   space 2  package 1 dies: doorbell; the value lands in the mailbox that has the die's own number
 //
 // Each die of package 2 has at most one request to other dies open, and
 // package 1 has one in all, so no more than eight requests and eight answers
@@ -25,7 +25,7 @@ package pkg_link_pkg;
     localparam logic [2:0] DIE_OMNI0 = 3'd4, DIE_OMNI1 = 3'd5, DIE_GFX0 = 3'd6, DIE_GFX1 = 3'd7;
     localparam logic [1:0] SPACE_MEM = 2'd0, SPACE_REG = 2'd1, SPACE_BELL = 2'd2;
     // the die of each package that holds the package-to-package link
-    localparam logic [2:0] GATEWAY1 = DIE_ARCH, GATEWAY2 = DIE_OMNI0;
+    localparam logic [2:0] GATEWAY1 = DIE_CPU, GATEWAY2 = DIE_OMNI0;
     /* verilator lint_on UNUSEDPARAM */
 
     typedef struct packed {

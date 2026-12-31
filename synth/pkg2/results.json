@@ -1,0 +1,51 @@
+{
+ "dies": {
+  "omni": {
+   "cell_um2": 480020,
+   "sram_bits": 430080,
+   "regfile_bits": 32768,
+   "pin_cap_f": 6.802315281069002e-09,
+   "clock_pin_f": 1.51414121067e-10
+  },
+  "gfx": {
+   "cell_um2": 932225,
+   "sram_bits": 17301504,
+   "regfile_bits": 262144,
+   "pin_cap_f": 1.5498644427303e-08,
+   "clock_pin_f": 5.955264607700001e-11
+  }
+ },
+ "paths_ps": {
+  "BWGFGPU rasteriser": 184920.72,
+  "BWGFGPU shader core": 8967.95,
+  "BWGFGPU ray tracing unit": 1628.85,
+  "BriansOmnibus vector unit": 5521.65,
+  "BriansOmnibus floating point": 3027.81,
+  "BriansOmnibus core": 1808.44,
+  "Links between dies": 562.21
+ },
+ "raster_dividers": 86,
+ "raster_share": 0.5438683619762257,
+ "activity": [
+  [
+   "omni",
+   "copying blocks, running NAND jobs",
+   0.023454645442207645
+  ],
+  [
+   "omni",
+   "driving a GPU",
+   0.007635310167382945
+  ],
+  [
+   "gfx",
+   "idle",
+   0.0011715604909409703
+  ],
+  [
+   "gfx",
+   "drawing",
+   0.005418883693746347
+  ]
+ ]
+}

@@ -67,6 +67,7 @@ int main(int core) {
     CHECK(REG64(DIE_REG(D_ARCH) + 0x1000) == ~0ull, 18);                    // no such register
     CHECK(copy(DIE(D_AGI) + AGI_BUF(0) + 8, (uint64_t)tx, 64) == 1, 19);    // unaligned
     puts_("omni0: 4 NAND programs on BriansArch, 4 blocks to the AGI die and back, 4 answers\n");
+    REG64(DIE_BELL(D_CPU)) = 0x0B0B0;
     REG64(BOX_DONE) = 1;
 
     while (REG64(BOX_PHASE) != 2) {}

@@ -6,7 +6,8 @@
 module omnibus_quad_cluster #(
     parameter logic [63:0] RESET_PC = 64'h0000_0000_8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0000_0000_8000_0000,
-    parameter logic [63:0] HART_BASE = 64'd0
+    parameter logic [63:0] HART_BASE = 64'd0,
+    parameter int          HARTS    = 4              // 1 to 4; fewer only makes simulation faster
 )(
     input  logic         clk,
     input  logic         rst_n,
@@ -44,6 +45,7 @@ module omnibus_quad_cluster #(
     input  logic [3:0]   irq_software,
     input  logic [3:0]   irq_timer,
     input  logic [3:0]   irq_external,
+    input  logic [3:0]   irq_s_external,
     input  logic [63:0]  mtime,
 
     output logic [3:0]   core_tso_en,
@@ -77,7 +79,7 @@ module omnibus_quad_cluster #(
 
     genvar c;
     generate
-        for (c = 0; c < 4; c = c + 1) begin : gen_cores
+        for (c = 0; c < HARTS; c = c + 1) begin : gen_cores
             logic [255:0] unused_vec;
             logic [4:0]   unused_flags;
             omnibus_rv64_cpu #(.HART_ID(HART_BASE + 64'(c)), .RESET_PC(RESET_PC), .RAM_BYTES(RAM_BYTES)) u_core (
@@ -90,6 +92,7 @@ module omnibus_quad_cluster #(
                 .tlb_we(tlb_we), .tlb_slot(tlb_slot), .cfg_gva_vpn(cfg_gva_vpn), .cfg_hpa_ppn(cfg_hpa_ppn),
                 .cfg_is_jit_code(cfg_is_jit_code), .cfg_valid(cfg_valid),
                 .irq_software(irq_software[c]), .irq_timer(irq_timer[c]), .irq_external(irq_external[c]),
+                .irq_s_external(irq_s_external[c]),
                 .mtime(mtime),
                 .guest_isa(2'b00), .guest_vreg_idx(5'd0), .guest_vreg_we(1'b0),
                 .guest_vreg_wdata(256'd0), .guest_vreg_rdata(unused_vec),
@@ -99,6 +102,17 @@ module omnibus_quad_cluster #(
                 .commit_inst(commit_inst[c*32 +: 32]), .commit_we(commit_we[c]),
                 .commit_rd(commit_rd[c*5 +: 5]), .commit_data(commit_data[c*64 +: 64])
             );
+        end
+        for (c = HARTS; c < 4; c = c + 1) begin : gen_absent
+            assign b_req[c] = 1'b0;
+            assign b_kind[c*3 +: 3] = 3'd0;        assign b_addr[c*64 +: 64] = 64'd0;
+            assign b_size[c*2 +: 2] = 2'd0;        assign b_amo[c*5 +: 5] = 5'd0;
+            assign b_wdata[c*256 +: 256] = 256'd0; assign b_wstrb[c*32 +: 32] = 32'd0;
+            assign core_smc_trap[c] = 1'b0;        assign core_smc_gpa[c*64 +: 64] = 64'd0;
+            assign core_tso_en[c] = 1'b0;          assign commit_valid[c] = 1'b0;
+            assign commit_pc[c*64 +: 64] = 64'd0;  assign commit_inst[c*32 +: 32] = 32'd0;
+            assign commit_we[c] = 1'b0;            assign commit_rd[c*5 +: 5] = 5'd0;
+            assign commit_data[c*64 +: 64] = 64'd0;
         end
     endgenerate
 

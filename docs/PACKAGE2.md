@@ -16,7 +16,7 @@ flowchart LR
         G0["6 BWGFGPU 0"]
         G1["7 BWGFGPU 1"]
     end
-    ARCH <== "package link" ==> O0
+    CPU <== "package link" ==> O0
     G0 --> S0["screen 0"]
     G1 --> S1["screen 1"]
 ```
@@ -27,7 +27,7 @@ Inside a package every die has a link to the other three (not drawn).
 |---|---|
 | Only BWGFGPU drives screens | Only the two BWGFGPU dies have screen outputs. No other die has a display port. |
 | General GPU computing goes to BriansArch | Programs send compute jobs to die 3 over the links, as `sw/pkg2/omni0.c` does. This is a software rule: BWGFGPU's shader cores are for drawing, and the hardware does not stop a program from using them otherwise. |
-| The packages talk to each other | One link joins BriansArch and BriansOmnibus 0. Messages from the other dies pass through those two. |
+| The packages talk to each other | One link joins the CPU die, BriansRISCV-256, and BriansOmnibus 0. Messages from the other dies pass through those two, so a screen needs only the CPU die, BriansOmnibus 0 and a BWGFGPU switched on. |
 
 ## Memory
 
@@ -109,11 +109,10 @@ itself ends in one of those two.
 
 | Folder | From | Changes |
 |---|---|---|
-| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `finish-omnibus`, bf005e9 (with floating point) | memory above 2 GB, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
+| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `pipelined-fpu`, 03c343b (floating point, supervisor mode, virtual memory) | memory above 2 GB, for page tables too, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
 | `rtl/bwgf/` | bcroner/BWGFGPU, branch `finish-v1.7`, f88bc9e | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
 
-Both come from the finished branches, not `main`: on `main` the BriansOmnibus core has no load, store or branch
-instructions, and BWGFGPU does not compile.
+Both come from their newest working branches. BWGFGPU does not compile on `main`.
 
 ## Test
 
@@ -142,12 +141,15 @@ different programs on six of the dies at once (`sw/pkg8`):
 
 | Die | Does |
 |---|---|
-| BriansRISCV-256 | runs package 1's own test, reads both BWGFGPUs' registers, copies blocks to BWGFGPU and BriansOmnibus memory and back, and puts its own pixels at the bottom of both screens |
+| BriansRISCV-256 | carries all traffic between the packages; runs package 1's own test, reads both BWGFGPUs' registers, copies blocks to BWGFGPU and BriansOmnibus memory and back, and puts its own pixels at the bottom of both screens |
 | BriansAGIOptimizer | network inference and training for the CPU die; answers BriansOmnibus 0 straight into its memory |
 | BriansSupercompute | satisfiable and unsatisfiable searches, for BriansOmnibus 1 and then for the CPU die |
-| BriansArch | NAND programs for BriansOmnibus 0 and then for the CPU die; carries all traffic between the packages |
+| BriansArch | NAND programs for BriansOmnibus 0 and then for the CPU die |
 | BriansOmnibus 0, 1 | load BriansArch, the AGI die and Supercompute; floating point; draw with both GPUs |
 | BWGFGPU 0, 1 | draw half each of one picture, then BWGFGPU 1 the whole; both screens are decoded and must match memory and each other |
+
+A second program (`sw/pkg8/cpu_quiet.c`) switches off the AGI, Supercompute and BriansArch dies and puts a picture on the
+screen with what is left. Requests for the dies that are off read all ones.
 
 It runs with fast, slow and uneven memory, and with package links of 3, 20 and 60 cycles.
 
@@ -161,13 +163,14 @@ It runs with fast, slow and uneven memory, and with package links of 3, 20 and 6
 - **3SAT on BriansOmnibus.** Its built-in accelerator can search only problems that fit its registers' own table: the port for
   reading clauses from memory is not connected on these dies. Use BriansSupercompute or the BriansArch die's copy.
 - **Interrupts into package 2.** Its programs wait on memory or registers. Package 1's CPU and AGI dies do get interrupts from doorbells.
-- **Linux.** BriansOmnibus has no supervisor mode or page tables, so package 2 runs bare-metal programs. Linux
-  runs on the BriansRISCV cores in package 1.
+- **Linux.** BriansOmnibus boots Linux in its own repository. Here it runs bare-metal programs; Linux runs on the
+  BriansRISCV cores in package 1.
 - **Caches.** BriansOmnibus has 2 KB of instruction and 2 KB of data cache per core. The shared L2 and L3 in its
   `docs/CACHE_HIERARCHY.md` are not built.
 - **Screen format.** BWGFGPU puts out DVI-style TMDS at one pixel per clock, and draws in windows of up to 128 x 128 pixels. A laptop panel needs eDP.
 - **Storage.** Package 1 gives every die a 4 TB drive. None is specified for package 2.
-- **Size and power.** Package 2 has not been synthesised.
+- **Clock speed.** [PACKAGE2_SIZE.md](PACKAGE2_SIZE.md) has the size, power and slowest paths from synthesis. BWGFGPU's
+  rasteriser divides 96-bit numbers in one cycle, which limits the whole GPU to a few MHz until that is spread over many cycles.
 
 ## Lessons
 
@@ -177,4 +180,7 @@ It runs with fast, slow and uneven memory, and with package links of 3, 20 and 6
 | Package 1 loads BriansArch with whole 64-byte lines; package 2 could only send 8 bytes, so it could not load it at all | Agree on transfer sizes before addresses. The copy engine and line writes were added for this. |
 | BriansOmnibus caches 32-byte lines, and memory moves 64 | A line written from outside must be dropped from the caches twice, once for each half. |
 | A write into package 1 is answered before it lands | Two dies told about it separately can see things in the wrong order. Read back first. |
+| The package link first ended at the BriansArch die | It kept that die on for every web page. Put a shared path on a die that is always awake. |
+| BriansOmnibus's new page-table walker accepted tables only in the first 2 GB of memory | Merging a newer core means looking for every place that assumed the old memory size, not only the ones that conflict. |
+| Simulation passed at any clock we liked | It says nothing about speed. Synthesis found a path 100 times too slow on its first run; do it as soon as the RTL works. |
 | Both repositories use the same module names | Simulating each package as its own model and joining them at the link avoids the clash, and matches how the hardware is split. |

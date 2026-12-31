@@ -3,6 +3,7 @@
 module omnibus_alu (
     input  logic [31:0] inst,
     input  logic [63:0] pc,
+    input  logic        rvc,              // 16 bits long: the next instruction is at pc + 2
     input  logic [63:0] rs1v,
     input  logic [63:0] rs2v,
     input  logic [63:0] imm,
@@ -110,7 +111,7 @@ module omnibus_alu (
         case (opcode)
             7'b0110111: result = imm;
             7'b0010111: result = pc + imm;
-            7'b1101111, 7'b1100111: result = pc + 64'd4;
+            7'b1101111, 7'b1100111: result = pc + (rvc ? 64'd2 : 64'd4);
             7'b0010011, 7'b0110011: begin
                 case (f3)
                     3'b000:  result = alt ? rs1v - b : rs1v + b;

@@ -3,7 +3,8 @@
 //
 //   0x0010_0000  test finisher     write 0x5555 = pass, (code << 16) | 0x3333 = fail
 //   0x0200_0000  CLINT             msip, mtimecmp, mtime
-//   0x1000_0000  UART (16550 transmit side, plus a one-byte receive register)
+//   0x0C00_0000  PLIC              contexts 2h (hart h, M mode) and 2h+1 (S mode); source 10 is the UART
+//   0x1000_0000  UART (16550)
 //   0x2000_0000  SMC trap unit     see below
 //   0x3000_0000  AppleSMC window   \ brought out on the host port: the hypervisor side
 //   0x3000_1000  VirtIO window     / answers them
@@ -20,7 +21,8 @@
 //   0x30 TLB_CTRL   [3:0] slot, [8] page holds translated code, [9] valid; a write loads the slot
 module omnibus_soc #(
     parameter logic [63:0] RAM_BYTES = 64'h0000_0000_8000_0000,
-    parameter logic [63:0] HART_BASE = 64'd0
+    parameter logic [63:0] HART_BASE = 64'd0,
+    parameter int HARTS = 4
 )(
     input  logic         clk,
     input  logic         rst_n,
@@ -81,12 +83,12 @@ module omnibus_soc #(
     logic [63:0]  io_addr, io_wdata, io_rdata;
     logic [7:0]   io_wstrb;
     logic         tlb_we, cfg_jit, cfg_valid;
-    logic [3:0]   tlb_slot, irq_soft, irq_timer, irq_ext, core_smc;
+    logic [3:0]   tlb_slot, irq_soft, irq_timer, irq_ext, irq_sext, plic_m, core_smc;
     logic [51:0]  cfg_gva, cfg_hpa;
     logic [63:0]  mtime;
     logic [255:0] core_smc_gpa;
 
-    omnibus_quad_cluster #(.RAM_BYTES(RAM_BYTES), .HART_BASE(HART_BASE)) u_cluster (
+    omnibus_quad_cluster #(.HARTS(HARTS), .RAM_BYTES(RAM_BYTES), .HART_BASE(HART_BASE)) u_cluster (
         .clk(clk), .rst_n(rst_n), .ext_inval(ext_inval), .ext_inval_addr(ext_inval_addr),
         .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
         .mem_wstrb(mem_wstrb), .mem_ack(mem_ack), .mem_rdata(mem_rdata),
@@ -94,7 +96,7 @@ module omnibus_soc #(
         .io_ack(io_ack), .io_rdata(io_rdata),
         .tlb_we(tlb_we), .tlb_slot(tlb_slot), .cfg_gva_vpn(cfg_gva), .cfg_hpa_ppn(cfg_hpa),
         .cfg_is_jit_code(cfg_jit), .cfg_valid(cfg_valid),
-        .irq_software(irq_soft), .irq_timer(irq_timer), .irq_external(irq_ext), .mtime(mtime),
+        .irq_software(irq_soft), .irq_timer(irq_timer), .irq_external(irq_ext), .irq_s_external(irq_sext), .mtime(mtime),
         .core_tso_en(core_tso_en), .core_smc_trap(core_smc), .core_smc_gpa(core_smc_gpa),
         .snoop_invalidate_mask(snoop_invalidate_mask),
         .commit_valid(commit_valid), .commit_pc(commit_pc), .commit_inst(commit_inst),
@@ -108,7 +110,8 @@ module omnibus_soc #(
     assign ext_addr  = io_addr;
     assign ext_wdata = io_wdata;
     assign ext_wstrb = io_wstrb;
-    logic sel_fin, sel_clint, sel_uart, sel_smc, sel_apple, sel_virtio, sel_boner, sel_host;
+    logic sel_fin, sel_clint, sel_uart, sel_smc, sel_apple, sel_virtio, sel_boner, sel_host, sel_plic;
+    assign sel_plic   = !sel_ext && (io_addr[30:26] == 5'b00011);
     assign sel_fin    = !sel_ext && (io_addr[30:12] == 19'h00100);
     assign sel_clint  = !sel_ext && (io_addr[30:16] == 15'h0200);
     assign sel_uart   = !sel_ext && (io_addr[30:12] == 19'h10000);
@@ -176,13 +179,22 @@ module omnibus_soc #(
     logic [63:0] mtimecmp [0:3];
     logic [1:0]  smc_hart;
     logic [63:0] smc_count;
-    logic        rx_have;
-    logic [7:0]  rx_byte, ub_w;
-    assign uart_rx_ready = !rx_have;
+    logic        uart_irq, utx_v;
+    logic [7:0]  utx_d;
+    logic [63:0] uart_rdata, plic_rdata;
+    omnibus_uart u_uart (
+        .clk(clk), .rst_n(rst_n), .req_i(io_req && io_ack && sel_uart), .we_i(io_we), .wdata_i(io_wdata), .mask_i(io_wstrb),
+        .rdata_o(uart_rdata), .irq_o(uart_irq), .tx_valid_o(utx_v), .tx_data_o(utx_d),
+        .rx_valid_i(uart_rx_valid), .rx_data_i(uart_rx_data), .rx_ready_o(uart_rx_ready)
+    );
+    omnibus_plic #(.NSRC(31), .NHART(4)) u_plic (
+        .clk(clk), .rst_n(rst_n), .req_i(io_req && io_ack && sel_plic), .we_i(io_we), .off_i({io_addr[25:3], 3'd0}),
+        .wdata_i(io_wdata), .mask_i(io_wstrb), .rdata_o(plic_rdata),
+        .src_i({21'd0, uart_irq, 9'd0}), .meip_o(plic_m), .seip_o(irq_sext)
+    );
     assign irq_soft = msip;
-    assign irq_ext  = smc_irq_pending ? smc_mask : 4'd0;
+    assign irq_ext  = plic_m | (smc_irq_pending ? smc_mask : 4'd0);
     always_comb for (int i = 0; i < 4; i = i + 1) irq_timer[i] = (mtime >= mtimecmp[i]);
-    assign ub_w = io_wdata[{io_addr[2:0], 3'd0} +: 8];
 
     function automatic logic [63:0] merge(input logic [63:0] old, input logic [63:0] nw, input logic [7:0] strb);
         for (int b = 0; b < 8; b = b + 1) merge[b*8 +: 8] = strb[b] ? nw[b*8 +: 8] : old[b*8 +: 8];
@@ -199,8 +211,9 @@ module omnibus_soc #(
             else if (io_addr[15:5] == 11'h200) io_rdata = mtimecmp[io_addr[4:3]];
             else if (io_addr[15:3] == 13'h17FF) io_rdata = mtime;
         end else if (sel_uart) begin
-            // byte 0 RBR, byte 2 IIR, byte 5 LSR (transmitter always empty)
-            io_rdata = {16'd0, 7'b0110000, rx_have, 16'd0, 8'h01, 8'd0, rx_byte};
+            io_rdata = (io_addr[11:3] == 9'd0) ? uart_rdata : 64'd0;
+        end else if (sel_plic) begin
+            io_rdata = plic_rdata;
         end else if (sel_smc) begin
             case (io_addr[5:3])
                 3'd0: io_rdata = {54'd0, smc_hart, 7'd0, smc_irq_pending};
@@ -219,7 +232,7 @@ module omnibus_soc #(
             msip <= 4'd0; mtime <= 64'd0; smc_mask <= 4'd0; smc_hart <= 2'd0; smc_count <= 64'd0;
             smc_irq_pending <= 1'b0; smc_fault_gpa <= 64'd0;
             tlb_we <= 1'b0; tlb_slot <= 4'd0; cfg_gva <= 52'd0; cfg_hpa <= 52'd0; cfg_jit <= 1'b0; cfg_valid <= 1'b0;
-            uart_tx_valid <= 1'b0; uart_tx_data <= 8'd0; rx_have <= 1'b0; rx_byte <= 8'd0;
+            uart_tx_valid <= 1'b0; uart_tx_data <= 8'd0; 
             finish_valid <= 1'b0; finish_code <= 32'd0;
             for (int i = 0; i < 4; i = i + 1) mtimecmp[i] <= 64'hFFFF_FFFF_FFFF_FFFF;
         end else begin
@@ -228,11 +241,9 @@ module omnibus_soc #(
             if (tlb_write && tlb_st == 2'd0) begin
                 tlb_slot <= io_wdata[3:0]; cfg_jit <= io_wdata[8]; cfg_valid <= io_wdata[9];
             end
-            uart_tx_valid <= 1'b0;
-            if (uart_rx_valid && !rx_have) begin rx_have <= 1'b1; rx_byte <= uart_rx_data; end
-            if (io_req && io_ack && !io_we && sel_uart && io_addr[2:0] == 3'd0) rx_have <= 1'b0;
+            uart_tx_valid <= utx_v;
+            uart_tx_data  <= utx_d;
             if (wr && sel_fin) begin finish_valid <= 1'b1; finish_code <= io_wdata[31:0]; end
-            if (wr && sel_uart && io_addr[2:0] == 3'd0) begin uart_tx_valid <= 1'b1; uart_tx_data <= ub_w; end
             if (wr && sel_clint) begin
                 if (io_addr[15:4] == 12'd0) begin
                     if (io_wstrb[0]) msip[{io_addr[3], 1'b0}] <= io_wdata[0];

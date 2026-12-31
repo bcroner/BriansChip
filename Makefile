@@ -139,16 +139,18 @@ $(SIM8): $(PKG2) $(FAB) $(BONER) tb/tb_eight_dies.cpp sw/pkg8/eight.h $(P1)/Vbon
 	verilator -O2 --cc --exe --build -j $(JOBS) -Mdir obj_dir/pkg8 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD $(DEFS) -GNCH=4 \
 	  --top-module package2 $(PKG2) $(FAB) $(BONER) $(CURDIR)/tb/tb_eight_dies.cpp $(abspath $(P1))/Vbonercores_pkg__ALL.a \
 	  -CFLAGS "-O1 -std=c++20 -I$(abspath $(P1))"
-$(P8)/omni%.elf: sw/pkg8/omni%.c sw/pkg8/eight.h sw/pkg2/crt0.S sw/pkg2/pkg2.h sw/link.ld
+$(P8)/omni0.elf $(P8)/omni1.elf $(P8)/omni_quiet.elf: $(P8)/%.elf: sw/pkg8/%.c sw/pkg8/eight.h sw/pkg2/crt0.S sw/pkg2/pkg2.h sw/link.ld
 	mkdir -p $(P8)
 	$(RVGCC) -march=rv64imafd_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -O2 -ffreestanding -Wall \
 	  -Wl,--no-warn-rwx-segments -T sw/link.ld sw/pkg2/crt0.S $< -o $@
-$(P8)/cpu.elf $(P8)/agi.elf: $(P8)/%.elf: sw/pkg8/%.c sw/pkg8/eight.h
+$(P8)/cpu.elf $(P8)/agi.elf $(P8)/cpu_quiet.elf: $(P8)/%.elf: sw/pkg8/%.c sw/pkg8/eight.h
 	mkdir -p $(P8)
 	$(RVGCC) -march=rv64imc_zicsr_zifencei -DNUM_HARTS=2 -mabi=lp64 -mcmodel=medany -O2 -nostdlib -nostartfiles -ffreestanding -fno-builtin \
 	  -Wl,--no-warn-rwx-segments -I$(BONERCORES)/sw -I$(BONERCORES)/sw/libc_shim -T $(BONERCORES)/sw/link.ld $(BONERCORES)/sw/crt0.S $< -o $@
 ELF8 := $(P8)/cpu.elf $(P8)/agi.elf $(P8)/omni0.elf $(P8)/omni1.elf
-pkg8: $(SIM8) $(ELF8)
+QUIET8 := $(P8)/cpu_quiet.elf $(P8)/agi.elf $(P8)/omni_quiet.elf $(P8)/omni_quiet.elf
+pkg8: $(SIM8) $(ELF8) $(QUIET8)
+	$(SIM8) $(QUIET8) +quiet
 	$(SIM8) $(ELF8) +lat=60 +jitter=40 +ppm=$(P8)/screen0.ppm
 	$(SIM8) $(ELF8) +lat=5 +jitter=0 +pkglat=3
 	$(SIM8) $(ELF8) +lat=20 +jitter=90 +pkglat=60

@@ -1,5 +1,5 @@
 // Both packages, for simulation: package 2 in full, and package 1's BriansArch
-// die (brians_chip) with its links. Requests to package 1's other three
+// die (brians_chip) with its links, behind the routers of the CPU die. Requests to package 1's other three
 // dies are answered with all ones here; tb/tb_eight_dies.cpp has them, with
 // bcroner/BriansBonerCores' own package.
 module two_packages
@@ -76,9 +76,33 @@ module two_packages
 
     // ---------------- package 1: BriansArch ----------------
     localparam int unsigned ME = 32'(DIE_ARCH[1:0]);
-    logic [4:0]            tqv, rqv, tsv, rsv;
-    logic [4:0][REQ_W-1:0] tq, rq;
-    logic [4:0][RSP_W-1:0] ts, rs;
+    logic [4:0]            tqv, rqv, tsv, rsv, ctqv, crqv, ctsv, crsv;
+    logic [4:0][REQ_W-1:0] tq, rq, ctq, crq;
+    logic [4:0][RSP_W-1:0] ts, rs, cts, crs;
+    // The CPU die holds the package link. Here only its routers are present;
+    // a request for the die itself reads all ones.
+    localparam int unsigned CD = 32'(DIE_CPU[1:0]);
+    logic c_req;
+    logic [2:0] c_unused;
+    logic [63:0] c_a, c_d, c_m;
+    logic [511:0] c_w, c_r;
+    logic [7:0] c_b;
+    pkg_port #(.SELF(DIE_CPU), .INGRESS_IO(1'b1), .RAM_BYTES(RAM_BYTES)) u_cpu_port (
+        .clk(clk), .rst_n(rst_n),
+        .tx_req_valid(ctqv), .tx_req(ctq), .rx_req_valid(crqv), .rx_req(crq),
+        .tx_rsp_valid(ctsv), .tx_rsp(cts), .rx_rsp_valid(crsv), .rx_rsp(crs),
+        .eg_req(1'b0), .eg_we(1'b0), .eg_line(1'b0), .eg_addr('0), .eg_wdata('0), .eg_wmask('0), .eg_wline('0), .eg_lmask('0),
+        .eg_ack(c_unused[0]), .eg_rline(c_r),
+        .in_req(c_req), .in_we(c_unused[1]), .in_line(c_unused[2]), .in_addr(c_a), .in_wdata(c_d), .in_wmask(c_b), .in_wline(c_w),
+        .in_lmask(c_m), .in_gnt(c_req), .in_rdata('1), .in_rline('1));
+    assign a1_qv   = ctqv[4];
+    assign a1_q    = ctq[4];
+    assign a1_sv   = ctsv[4];
+    assign a1_s    = cts[4];
+    assign crqv[4] = b1_qv;
+    assign crq[4]  = b1_q;
+    assign crsv[4] = b1_sv;
+    assign crs[4]  = b1_s;
     logic                  eq, ew, el, ea, iq, iw, il, ig;
     logic [63:0]           eaddr, ewd, iaddr, iwd, ird;
     logic [7:0]            ewm, iwm;
@@ -91,29 +115,38 @@ module two_packages
         .eg_req(eq), .eg_we(ew), .eg_line(el), .eg_addr(eaddr), .eg_wdata(ewd), .eg_wmask(ewm), .eg_wline('0), .eg_lmask('0), .eg_ack(ea), .eg_rline(erl),
         .in_req(iq), .in_we(iw), .in_line(il), .in_addr(iaddr), .in_wdata(iwd), .in_wmask(iwm), .in_wline(iwl), .in_lmask(ilm), .in_gnt(ig),
         .in_rdata(ird), .in_rline(irl));
-    assign a1_qv = tqv[4];
-    assign a1_q  = tq[4];
-    assign a1_sv = tsv[4];
-    assign a1_s  = ts[4];
-    assign rqv[4] = b1_qv;
-    assign rq[4]  = b1_q;
-    assign rsv[4] = b1_sv;
-    assign rs[4]  = b1_s;
+    assign rqv[4] = 1'b0;
+    assign rq[4]  = '0;
+    assign rsv[4] = 1'b0;
+    assign rs[4]  = '0;
+    // the link between the two dies
+    pkg_link #(.W(REQ_W), .LAT(DIE_LAT)) u_cq (.clk(clk), .rst_n(rst_n), .in_valid(ctqv[ME]), .in(ctq[ME]), .out_valid(rqv[CD]), .out(rq[CD]));
+    pkg_link #(.W(RSP_W), .LAT(DIE_LAT)) u_cs (.clk(clk), .rst_n(rst_n), .in_valid(ctsv[ME]), .in(cts[ME]), .out_valid(rsv[CD]), .out(rs[CD]));
+    pkg_link #(.W(REQ_W), .LAT(DIE_LAT)) u_aq (.clk(clk), .rst_n(rst_n), .in_valid(tqv[CD]), .in(tq[CD]), .out_valid(crqv[ME]), .out(crq[ME]));
+    pkg_link #(.W(RSP_W), .LAT(DIE_LAT)) u_as (.clk(clk), .rst_n(rst_n), .in_valid(tsv[CD]), .in(ts[CD]), .out_valid(crsv[ME]), .out(crs[ME]));
     genvar d, c;
     generate
         for (d = 0; d < 4; d++) begin : gen_absent
-            assign rqv[d] = 1'b0;
-            assign rq[d]  = '0;
-            if (d == ME) begin : gen_me
-                assign rsv[d] = 1'b0;
-                assign rs[d]  = '0;
-            end else begin : gen_no
+            // the two dies that are not there, and each die's own entry
+            if (d != CD) begin : gen_a
                 req_t q;
                 rsp_t s;
+                assign rqv[d] = 1'b0;
+                assign rq[d]  = '0;
                 assign q      = tq[d];
                 assign s.dst  = q.src;
                 assign s.line = '1;
                 pkg_link #(.W(RSP_W), .LAT(DIE_LAT)) u_s (.clk(clk), .rst_n(rst_n), .in_valid(tqv[d]), .in(s), .out_valid(rsv[d]), .out(rs[d]));
+            end
+            if (d != ME) begin : gen_c
+                req_t q;
+                rsp_t s;
+                assign crqv[d] = 1'b0;
+                assign crq[d]  = '0;
+                assign q       = ctq[d];
+                assign s.dst   = q.src;
+                assign s.line  = '1;
+                pkg_link #(.W(RSP_W), .LAT(DIE_LAT)) u_s (.clk(clk), .rst_n(rst_n), .in_valid(ctqv[d]), .in(s), .out_valid(crsv[d]), .out(crs[d]));
             end
         end
     endgenerate
@@ -149,5 +182,5 @@ module two_packages
                 gs[m][k]            = mem_rsp_tag[2+m][k][GTW-1:0];
             end
         end
-    wire unused_ok = &{1'b0, retired, a_exit[63:32], i2s, a_stall, a_minst[0], a_minst[1], a_rxr, tqv, tq, tsv, ts, mem_rsp_tag};
+    wire unused_ok = &{1'b0, retired, a_exit[63:32], i2s, a_stall, a_minst[0], a_minst[1], a_rxr, tqv, tq, tsv, ts, mem_rsp_tag, ctqv, ctq, ctsv, cts, c_unused, c_a, c_d, c_m, c_w, c_r, c_b};
 endmodule : two_packages
