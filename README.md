@@ -211,7 +211,7 @@ It takes hours: BriansRISCV needs 65 million cycles with ideal memory, and with
 an 8 KB L1D, no L2 and 100-cycle HBM this chip needs several times that, at
 about 29,000 cycles per second on an Apple M5. Every 20 million cycles the whole
 machine is saved to `linux-run/`; Ctrl-C saves too, and the same command goes
-on from there, cycle for cycle. So far it has been run to early kernel init; a
+on from there, cycle for cycle. So far it has been run until Linux has all four harts up; a
 full boot has not been completed yet.
 
 `make linux` uses its own simulator (`make boot-sim`: the same chip with 4 units
