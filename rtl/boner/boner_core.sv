@@ -6,6 +6,14 @@ module boner_core #(
     input  logic        clk,
     input  logic        rst_n,
     input  logic        irq_sched,
+    // run control: while run is 0 the core holds at pc 0 (and leaves halt);
+    // when it is 1 the core executes until it halts (ECALL/EBREAK)
+    input  logic        run,
+    // host port to the instruction and data memories (one 32-bit word per write)
+    input  logic        mem_we,
+    input  logic        mem_dmem,      // 0 = imem, 1 = dmem
+    input  logic [7:0]  mem_idx,
+    input  logic [31:0] mem_wdata,
     input  logic         ext_vreg_we,
     input  logic [4:0]   ext_vreg_idx,
     input  logic [255:0] ext_vreg_wdata,
@@ -107,6 +115,12 @@ module boner_core #(
         end
     end
 
+    // host writes to the memories (no reset: contents are undefined until written)
+    always_ff @(posedge clk) begin
+        if (mem_we && !mem_dmem) imem[mem_idx] <= mem_wdata;
+        if (mem_we &&  mem_dmem) dmem[mem_idx] <= mem_wdata;
+    end
+
     function automatic logic [63:0] bdb_delta_pack(input logic [63:0] curr, input logic [63:0] prev);
         bdb_delta_pack = {
             curr[63:48] - prev[63:48], curr[47:32] - prev[47:32],
@@ -133,7 +147,9 @@ module boner_core #(
             for (i = 0; i < 32; i = i + 1) begin regs[i] <= 64'd0; vregs[i] <= 256'd0; end
         end else begin
             if (ext_vreg_we && ext_vreg_idx != 5'd0) vregs[ext_vreg_idx] <= ext_vreg_wdata;
-            if (!halted) begin
+            if (!run) begin
+                pc <= 64'd0; halted <= 1'b0; cycle_count <= 64'd0;
+            end else if (!halted) begin
             cycle_count <= cycle_count + 64'd1;
             regs[0] <= 64'd0; vregs[0] <= 256'd0;
             if (irq_sched) begin

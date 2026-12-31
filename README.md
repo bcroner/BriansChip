@@ -10,7 +10,7 @@ with HBM.
 | GPU | 256 BriansArch groups x 256 hierarchical units x 256 NAND gates = **16.8 million NAND gates**, 12 exports per cluster; each group has its own clock gate and reset |
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
 | memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
-| 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions, a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware CDCL engine (decision stack, backjumping, UNSAT detection) |
+| 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions (loaded and started by the CPU), a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware search engine (4,096-level decision stack, backtracking, UNSAT detection) |
 | devices | boot ROM, CLINT timer, PLIC, 16550 UART, test status |
 | size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
 
@@ -120,17 +120,34 @@ BriansBonerCores accelerator (`rtl/boner/`, C names and helpers in
 |---|---|
 | `0x00` | CTRL: bit 0 enables the block (0 holds it in reset), bits 11:8 scheduler interrupts to the 4 cores |
 | `0x04` | STATUS: cores halted (bits 3:0), snoop seen (bit 4, write 1 to clear) |
+| `0x10`-`0x1C` / `0x20`-`0x2C` | x10 of cores 0-3, low / high words |
+| `0x40` | MEM_ADDR: word index (bits 7:0), data memory (bit 8; 0 = instruction memory), core (bits 13:12) |
+| `0x44` | MEM_DATA: write a 32-bit word at MEM_ADDR; the index then advances |
+| `0x48` | RUN: bits 3:0 start cores (0 holds a core at pc 0 and clears its halt); read: bits 7:4 halted |
 | `0x50`-`0x64` | 2-SAT edge DMA: BASE, CFG (count, destination vector register, core mask), CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bits 31:16 edges streamed), IDX / DATA (edge table, 256 words) |
 | `0x70`-`0x7C` | HBM clause streamer on HBM channel NCH-1: ADDR (channel line), BEATS, CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bit 2 contradiction, bits 31:16 beats) |
-| `0x80`-`0x9C` | CDCL engine: CFG (variables, beats), BASE_ADDR, CTRL (1 = solve, 0 = stop), STATUS (bit 0 busy, bit 1 SAT, bit 2 UNSAT), DECISIONS, CONFLICTS, CLAUSE_IDX / CLAUSE_DATA (clause table: 64 lines of 16 packed 12-bit-variable edges) |
+| `0x80`-`0x9C` | CDCL engine: CFG (variables, beats), BASE_ADDR, CTRL (1 = solve, 0 = stop and clear the result bits), STATUS (bit 0 busy, bit 1 SAT, bit 2 UNSAT, bit 3 aborted: decision stack full), DECISIONS, CONFLICTS, CLAUSE_IDX / CLAUSE_DATA (clause table: 64 lines of 16 packed 12-bit-variable edges) |
+| `0xA0` | streamer variables: write `var \| 1<<16` (true) `\| 1<<17` (false) to set one, `1<<31` to clear all; read: NCH (HBM pseudo-channels) |
+| `0xA4` | streamer probe: write a variable; read bit 0 true, bit 1 false |
 
-`sw/boner_demo.c` streams 2-SAT edges by DMA, runs a 4-beat HBM clause
-stream, and has the CDCL engine prove one formula SAT (after a conflict and
-a backjump) and one UNSAT (two conflicts, decision stack exhausted). The
-four accelerator cores' instruction memories are loaded only by the
-simulator so far; a bus path to them is still to come. While the streamer
-runs it owns HBM channel NCH-1, so software should start it only when
-nothing else is reading that channel.
+`sw/boner_demo.c` (the steps are in `sw/boner_test.c`):
+
+1. streams 2-SAT edges into the cores' vector registers by DMA;
+2. loads a program into each of the four cores (`MEM_ADDR`/`MEM_DATA`),
+   starts them (`RUN`), and reads each core's x10: the cores test four
+   assignments of an 8-clause 3-SAT formula with `SAT3_V8`, three taking the
+   clauses from DMA and one from its own data memory with `VLOAD`;
+3. writes a chain of implications to HBM, sets x2 true (`0xA0`), streams
+   it, and probes that x3, x4 became true and x5 false (`0xA4`); a second
+   pass with x5 also true reports the contradiction;
+4. has the search engine prove one formula SAT (after a conflict and a
+   backtrack) and one UNSAT (two conflicts, decision stack exhausted).
+
+The streamer reads HBM channel NCH-1 directly and owns it while it runs,
+so software should start it only when nothing else is using that channel
+(read back what it wrote first: stores are posted). The search engine keeps
+each decision and backtracks to the most recent one it has not flipped; it
+does not learn clauses, and its clauses come from its own 64-line table.
 
 ## Running a GPU program from the CPU
 
@@ -167,7 +184,7 @@ PLIC, 16550 UART, RAM at `0x8000_0000`), so the OpenSBI + Linux image that
 BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here unchanged. So far
 it has been run to early kernel init: OpenSBI comes up on all four harts and
 the kernel sets up memory, the SBI console, the timer and the scheduler
-(`docs/linux-smp-partial-boot.log`, about 0.09 s of kernel time). A full boot
+(about 0.09 s of kernel time). A full boot
 has not been simulated yet: with an 8 KB L1D, no L2 and 100-cycle HBM, it
 needs several hundred million cycles, which is hours at this simulator's
 25,000 cycles per second. The command:
@@ -188,7 +205,7 @@ Results (`+hbmlat=100`):
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
 | hello and smp_demo on 4 harts; irq_test | pass |
-| boner_demo: 2-SAT edge DMA, HBM clause stream, CDCL SAT and UNSAT | pass |
+| boner_demo: 2-SAT edge DMA, 4 cores loaded and run from the CPU, HBM clause stream propagation and contradiction, CDCL SAT and UNSAT | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 
 Lint: `make lint` (everything, small) and `make lint-full` (all chip-level

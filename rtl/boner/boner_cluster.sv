@@ -7,6 +7,12 @@ module boner_cluster #(
     input  logic         clk,
     input  logic         rst_n,
     input  logic [3:0]   irq_sched,
+    input  logic [3:0]   core_run,
+    input  logic         mem_we,
+    input  logic [1:0]   mem_core,
+    input  logic         mem_dmem,
+    input  logic [7:0]   mem_idx,
+    input  logic [31:0]  mem_wdata,
     input  logic         dma_vreg_we,
     input  logic [3:0]   dma_core_mask,
     input  logic [4:0]   dma_vreg_idx,
@@ -71,7 +77,8 @@ module boner_cluster #(
     generate
         for (c = 0; c < NUM_CORES; c = c + 1) begin : gen_cluster_cores
             boner_core #(.CORE_ID(CORE_ID_BASE + c)) u_core (
-                .clk(clk), .rst_n(rst_n), .irq_sched(irq_sched[c]),
+                .clk(clk), .rst_n(rst_n), .irq_sched(irq_sched[c]), .run(core_run[c]),
+                .mem_we(mem_we && mem_core == 2'(c)), .mem_dmem(mem_dmem), .mem_idx(mem_idx), .mem_wdata(mem_wdata),
                 .ext_vreg_we(dma_vreg_we & dma_core_mask[c]),
                 .ext_vreg_idx(dma_vreg_idx), .ext_vreg_wdata(dma_vreg_data),
                 .core_id_out(unused_id[c]), .cycle_count(unused_cycles[c]),

@@ -9,6 +9,15 @@ module boner_hbm_streamer_4k #(
     input  logic [3:0]     seed_bank,
     input  logic [255:0]   seed_trues,
     input  logic [255:0]   seed_falses,
+    // single-variable access for software (brians_chip registers 0xA0/0xA4):
+    // set a variable's true/false bits, or clear every variable; probe one
+    input  logic           clear_all,
+    input  logic           assign_we,
+    input  logic [11:0]    assign_var,
+    input  logic           assign_true,
+    input  logic           assign_false,
+    input  logic [11:0]    probe_var,
+    output logic [1:0]     probe,            // {false, true}
     input  logic           start,
     input  logic [CAW-1:0] base_line_addr,
     input  logic [15:0]    num_hbm_beats,
@@ -56,6 +65,7 @@ module boner_hbm_streamer_4k #(
             bank_conflict[b] = |(trues_bank[b] & falses_bank[b]);
     end
     assign contradiction = |bank_conflict;
+    assign probe = {falses_bank[probe_var[11:8]][probe_var[7:0]], trues_bank[probe_var[11:8]][probe_var[7:0]]};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -70,6 +80,15 @@ module boner_hbm_streamer_4k #(
             if (seed_we) begin
                 trues_bank[seed_bank]  <= seed_trues;
                 falses_bank[seed_bank] <= seed_falses;
+            end
+            if (clear_all) begin
+                for (int b = 0; b < 16; b++) begin
+                    trues_bank[b]  <= 256'd0;
+                    falses_bank[b] <= 256'd0;
+                end
+            end else if (assign_we) begin
+                trues_bank[assign_var[11:8]][assign_var[7:0]]  <= assign_true;
+                falses_bank[assign_var[11:8]][assign_var[7:0]] <= assign_false;
             end
             if (start && !busy) begin
                 busy <= 1'b1; done <= 1'b0;

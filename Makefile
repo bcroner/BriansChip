@@ -2,7 +2,7 @@
 #   make lint        Verilator lint of the whole chip, all warnings (small configuration)
 #   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
-#   make sw          the C programs: hello (4 harts) and gpu_demo (CPU runs GPU programs)
+#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, boner_demo (3SAT accelerator), gpu_demo
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
 #   make isa-vm      the Sv39 virtual-memory riscv-tests (ui/um/ua/uc/uf/ud; slow, needs picolibc)
@@ -36,6 +36,7 @@ SIM := obj_dir/Vbrians_chip
 
 lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
+	verilator --lint-only -Wall $(WNO) --top-module boner_soc_256 rtl/boner/boner_core.sv rtl/boner/boner_cluster.sv rtl/boner/boner_soc_256.sv
 
 lint-full:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \

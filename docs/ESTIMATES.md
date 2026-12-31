@@ -13,7 +13,7 @@ good to about +-30%.
 | 4 BriansRISCV cores | 0.25 billion | about 55 million per core (the 640-entry reorder buffer in flip-flops with 10 read and 10 write ports is 78% of it), plus about 8 million for each 32 KB L1I |
 | chip fabric | 0.04 billion | 128 request queues of 8 x 607 bits; read data from 128 channels to 65 masters |
 | GPU controller and 16 DMA channels | 0.005 billion | line buffers, group bus selection |
-| BriansBonerCores 3SAT accelerator | about 0.01 billion | about 200,000 storage bits (4 small cores' registers, vector registers and memories, the CDCL clause table and 4,096-variable assignment banks) plus the streamer's 16-lane propagation logic |
+| BriansBonerCores 3SAT accelerator | about 0.01 billion | about 260,000 storage bits (4 small cores' registers, vector registers and memories, the CDCL clause table, its 4,096-level decision stack and 4,096-variable assignment banks) plus the streamer's 16-lane propagation logic |
 | boot ROM, CLINT, PLIC, UART | < 0.001 billion | |
 | **total** | **about 71 billion** | the groups are 99.6% |
 

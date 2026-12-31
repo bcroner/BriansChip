@@ -15,6 +15,7 @@
 // Anything else reads 0 and ignores writes.
 module chip_periph #(
     parameter int unsigned NUM_HARTS = 4,
+    parameter int unsigned NCH       = 128,           // HBM pseudo-channels (reported at 0x3000_20A0)
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
     parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
     parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
@@ -57,6 +58,13 @@ module chip_periph #(
     input  logic                 bhbm_done,
     input  logic                 bhbm_conflict,
     input  logic [15:0]          bhbm_processed,
+    output logic                 bhbm_clear,       // 0xA0 bit 31: clear every variable
+    output logic                 bhbm_assign_we,   // 0xA0: set one variable's true/false bits
+    output logic [11:0]          bhbm_assign_var,
+    output logic                 bhbm_assign_t,
+    output logic                 bhbm_assign_f,
+    output logic [11:0]          bhbm_probe_var,   // 0xA4: variable to read back
+    input  logic [1:0]           bhbm_probe,
     // interrupts
     output logic [NUM_HARTS-1:0] irq_msip,
     output logic [NUM_HARTS-1:0] irq_mtip,
@@ -156,7 +164,9 @@ module chip_periph #(
         end else if (is_boner) begin
             io_rdata = bm_rdata;
             if (io_addr[7:3] == 5'b0111_1)       // 0x78/0x7C: HBM streamer status in the upper word
-                io_rdata[63:32] = {bhbm_processed, 13'd0, bhbm_conflict, bhbm_done, bhbm_busy};
+                io_rdata[63:32] = {bhbm_processed, 13'd0, bhbm_conflict, bhbm_done && !bhbm_start, bhbm_busy};  // not the last run's done in the start cycle
+            if (io_addr[7:3] == 5'b1010_0)       // 0xA0: NCH; 0xA4: the probed variable {false, true}
+                io_rdata = {30'd0, bhbm_probe, 32'(NCH)};
         end
     end
 
@@ -169,6 +179,12 @@ module chip_periph #(
             bhbm_start    <= 1'b0;
             bhbm_base_addr<= 32'd0;
             bhbm_beats    <= 16'd0;
+            bhbm_clear    <= 1'b0;
+            bhbm_assign_we<= 1'b0;
+            bhbm_assign_var <= 12'd0;
+            bhbm_assign_t <= 1'b0;
+            bhbm_assign_f <= 1'b0;
+            bhbm_probe_var<= 12'd0;
             irq_msip      <= '0;
             uart_tx_valid <= 1'b0;
             uart_tx_data  <= '0;
@@ -178,7 +194,17 @@ module chip_periph #(
         end else begin
             mtime         <= mtime + 64'd1;
             bhbm_start    <= 1'b0;
+            bhbm_clear    <= 1'b0;
+            bhbm_assign_we<= 1'b0;
             if (bm_req && io_we) begin
+                if (bm_addr == 8'hA0) begin
+                    bhbm_clear      <= bm_wdata[31];
+                    bhbm_assign_we  <= !bm_wdata[31];
+                    bhbm_assign_var <= bm_wdata[11:0];
+                    bhbm_assign_t   <= bm_wdata[16];
+                    bhbm_assign_f   <= bm_wdata[17];
+                end
+                if (bm_addr == 8'hA4) bhbm_probe_var <= bm_wdata[11:0];
                 if (bm_addr == 8'h70) bhbm_base_addr <= bm_wdata;
                 if (bm_addr == 8'h74) bhbm_beats     <= bm_wdata[15:0];
                 if (bm_addr == 8'h78) bhbm_start     <= bm_wdata[0];

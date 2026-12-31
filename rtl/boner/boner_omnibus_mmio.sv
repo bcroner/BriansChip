@@ -32,6 +32,12 @@ module boner_omnibus_mmio (
     logic [3:0]  irq_reg, dma_core_mask;
     logic [63:0] last_snoop_addr;
     logic [31:0] host_l1_addr_lo, host_l1_wdata_lo, host_l1_wdata_hi;
+    // host port to the cores' memories, and run control
+    logic [7:0]  cmem_idx;
+    logic        cmem_dmem, cmem_we;
+    logic [1:0]  cmem_core;
+    logic [31:0] cmem_wdata;
+    logic [3:0]  core_run;
 
     // 2SAT Clause-Table SRAM + DMA Descriptor State
     logic [31:0]  dma_sram [0:255];
@@ -81,6 +87,8 @@ module boner_omnibus_mmio (
 
     boner_cluster #(.NUM_CORES(4)) u_cluster (
         .clk(aclk), .rst_n(aresetn & soft_rst_n), .irq_sched(irq_reg),
+        .core_run(core_run), .mem_we(cmem_we), .mem_core(cmem_core), .mem_dmem(cmem_dmem),
+        .mem_idx(cmem_idx), .mem_wdata(cmem_wdata),
         .dma_vreg_we(vreg_wr_en), .dma_core_mask(dma_core_mask),
         .dma_vreg_idx(vreg_wr_idx), .dma_vreg_data(vreg_wr_data),
         .l1_req_valid(l1_req_valid), .l1_req_we(l1_req_we),
@@ -95,7 +103,7 @@ module boner_omnibus_mmio (
     logic [15:0]  cdcl_num_beats;
     logic [27:0]  cdcl_base_addr;
     logic         cdcl_solve_start;
-    logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven;
+    logic         cdcl_solve_busy, cdcl_sat_found, cdcl_unsat_proven, cdcl_aborted;
     logic [31:0]  cdcl_conflict_count, cdcl_decision_count;
 
     logic [511:0] cdcl_clause_ram [0:63];
@@ -117,7 +125,7 @@ module boner_omnibus_mmio (
 
     boner_cdcl_hbm_top #(
         .CAW(28),
-        .MAX_DEPTH(64)
+        .MAX_DEPTH(4096)
     ) u_cdcl_top (
         .clk              (aclk),
         .rst_n            (aresetn & soft_rst_n),
@@ -128,6 +136,7 @@ module boner_omnibus_mmio (
         .solve_busy       (cdcl_solve_busy),
         .sat_found        (cdcl_sat_found),
         .unsat_proven     (cdcl_unsat_proven),
+        .aborted          (cdcl_aborted),
         .conflict_count   (cdcl_conflict_count),
         .decision_count   (cdcl_decision_count),
         .hbm_req_valid    (cdcl_hbm_req_valid),
@@ -149,9 +158,13 @@ module boner_omnibus_mmio (
             dma_done_sticky <= 1'b0; last_vreg_idx <= 5'd0; last_vreg_data <= 256'd0;
             cdcl_num_vars <= 12'd2; cdcl_num_beats <= 16'd1; cdcl_base_addr <= 28'd0;
             cdcl_solve_start <= 1'b0; cdcl_clause_widx <= 12'd0;
+            cmem_idx <= 8'd0; cmem_dmem <= 1'b0; cmem_core <= 2'd0; cmem_we <= 1'b0; cmem_wdata <= 32'd0;
+            core_run <= 4'd0;
             s_axi_bvalid <= 1'b0;
         end else begin
             host_l1_we_pulse <= 1'b0; dma_start_pulse <= 1'b0;
+            cmem_we <= 1'b0;
+            if (cmem_we) cmem_idx <= cmem_idx + 8'd1;
             if (snoop_valid) begin snoop_sticky <= 1'b1; last_snoop_addr <= snoop_addr; end
             if (dma_done) dma_done_sticky <= 1'b1;
             if (vreg_wr_en) begin last_vreg_idx <= vreg_wr_idx; last_vreg_data <= vreg_wr_data; end
@@ -165,6 +178,9 @@ module boner_omnibus_mmio (
                     8'h34: host_l1_wdata_lo <= s_axi_wdata;
                     8'h38: host_l1_wdata_hi <= s_axi_wdata;
                     8'h3C: host_l1_we_pulse <= s_axi_wdata[0];
+                    8'h40: begin cmem_idx <= s_axi_wdata[7:0]; cmem_dmem <= s_axi_wdata[8]; cmem_core <= s_axi_wdata[13:12]; end
+                    8'h44: begin cmem_we <= 1'b1; cmem_wdata <= s_axi_wdata; end
+                    8'h48: core_run <= s_axi_wdata[3:0];
                     8'h50: dma_base_addr    <= s_axi_wdata[15:0];
                     8'h54: begin dma_edge_count <= s_axi_wdata[15:0]; dma_dst_vreg_base <= s_axi_wdata[20:16]; dma_core_mask <= (s_axi_wdata[27:24] == 4'd0) ? 4'b0001 : s_axi_wdata[27:24]; end
                     8'h58: dma_start_pulse  <= s_axi_wdata[0];
@@ -191,13 +207,22 @@ module boner_omnibus_mmio (
             8'h04: rd_mux = {20'd0, l1_req_grant, 3'd0, snoop_sticky, core_halted};
             8'h08: rd_mux = last_snoop_addr[31:0];
             8'h10: rd_mux = core_r10_flat[31:0];
+            8'h14: rd_mux = core_r10_flat[95:64];
+            8'h18: rd_mux = core_r10_flat[159:128];
+            8'h1C: rd_mux = core_r10_flat[223:192];
+            8'h20: rd_mux = core_r10_flat[63:32];
+            8'h24: rd_mux = core_r10_flat[127:96];
+            8'h28: rd_mux = core_r10_flat[191:160];
+            8'h2C: rd_mux = core_r10_flat[255:224];
+            8'h40: rd_mux = {18'd0, cmem_core, 3'd0, cmem_dmem, cmem_idx};
+            8'h48: rd_mux = {24'd0, core_halted, core_run};
             8'h5C: rd_mux = {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
             8'h70: rd_mux = last_vreg_data[31:0];
             8'h74: rd_mux = last_vreg_data[63:32];
             8'h80: rd_mux = {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
             8'h84: rd_mux = {4'd0, cdcl_base_addr};
             8'h88: rd_mux = {31'd0, cdcl_solve_start};
-            8'h8C: rd_mux = {cdcl_conflict_count[15:0], 13'd0, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
+            8'h8C: rd_mux = {cdcl_conflict_count[15:0], 12'd0, cdcl_aborted, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
             8'h90: rd_mux = cdcl_decision_count;
             8'h94: rd_mux = cdcl_conflict_count;
             default: rd_mux = 32'd0;

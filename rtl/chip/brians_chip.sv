@@ -15,7 +15,7 @@
 // Boot: every hart starts in the boot ROM at 0x1000 and jumps to RAM_BASE,
 // where software (loaded into HBM by the boot flow or the testbench) runs.
 // The HBM ports connect to the HBM controller and PHY IP of the target
-// process (one port per pseudo-channel); see docs/ARCHITECTURE.md.
+// process (one port per pseudo-channel); see README.md.
 module brians_chip
     import riscv_mclass_pkg::*;
 #(
@@ -160,10 +160,16 @@ module brians_chip
     /* verilator lint_on UNUSEDSIGNAL */
     logic [CAW-1:0] bhbm_req_addr;
     logic [15:0]    bhbm_beats, bhbm_processed;
+    logic           bhbm_clear, bhbm_assign_we, bhbm_assign_t, bhbm_assign_f;
+    logic [11:0]    bhbm_assign_var, bhbm_probe_var;
+    logic [1:0]     bhbm_probe;
 
     boner_hbm_streamer_4k #(.CAW(CAW)) u_boner_hbm4k (
         .clk(clk), .rst_n(rst_sync_n),
         .seed_we(1'b0), .seed_bank(4'd0), .seed_trues(256'd0), .seed_falses(256'd0),
+        .clear_all(bhbm_clear), .assign_we(bhbm_assign_we), .assign_var(bhbm_assign_var),
+        .assign_true(bhbm_assign_t), .assign_false(bhbm_assign_f),
+        .probe_var(bhbm_probe_var), .probe(bhbm_probe),
         .start(bhbm_start), .base_line_addr(CAW'(bhbm_base_addr)), .num_hbm_beats(bhbm_beats),
         .hbm_req_valid(bhbm_req_valid), .hbm_req_ready(hbm_req_ready[NCH-1]),
         .hbm_req_addr(bhbm_req_addr),
@@ -209,7 +215,7 @@ module brians_chip
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline)
     );
 
-    chip_periph #(.NUM_HARTS(NUM_CORES), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
+    chip_periph #(.NUM_HARTS(NUM_CORES), .NCH(NCH), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
                   .GPU_WIN_BYTES(GPU_WIN_BYTES)) u_periph (
         .clk(clk), .rst_n(rst_sync_n),
         .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
@@ -219,6 +225,9 @@ module brians_chip
         .bm_req(bm_req), .bm_we(bm_we), .bm_addr(bm_addr), .bm_wdata(bm_wdata), .bm_rdata(bm_rdata),
         .bhbm_start(bhbm_start), .bhbm_base_addr(bhbm_base_addr), .bhbm_beats(bhbm_beats),
         .bhbm_busy(bhbm_busy), .bhbm_done(bhbm_done), .bhbm_conflict(bhbm_conflict), .bhbm_processed(bhbm_processed),
+        .bhbm_clear(bhbm_clear), .bhbm_assign_we(bhbm_assign_we), .bhbm_assign_var(bhbm_assign_var),
+        .bhbm_assign_t(bhbm_assign_t), .bhbm_assign_f(bhbm_assign_f),
+        .bhbm_probe_var(bhbm_probe_var), .bhbm_probe(bhbm_probe),
         .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
         .gpu_irq(gpu_irq), .irq_meip(plic_meip), .irq_seip(plic_seip),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
