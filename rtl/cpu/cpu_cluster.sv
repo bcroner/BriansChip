@@ -20,7 +20,7 @@ module cpu_cluster
 #(
     parameter int unsigned NUM_CORES = 4,
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000
 )(
     input  logic                    clk,
     input  logic                    rst_n,

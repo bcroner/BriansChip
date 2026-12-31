@@ -224,7 +224,7 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
     uint64_t cycle = 0, last_progress = 0;
     uint64_t last_minstret = 0;
 
-    constexpr unsigned CAW = 36 - 6 - __builtin_ctz(TB_NCH);   // 64 GB of HBM
+    constexpr unsigned CAW = 35 - 6 - __builtin_ctz(TB_NCH);   // 32 GB of HBM
 
     top->rst_n = 0;
     top->clk = 0;

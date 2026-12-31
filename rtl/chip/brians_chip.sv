@@ -26,10 +26,12 @@ module brians_chip
     parameter int unsigned LANES     = 4,
     parameter int unsigned NCH       = 128,                  // 4 HBM3 stacks x 32 pseudo-channels
     parameter logic [63:0] RAM_BASE  = 64'h8000_0000,
-    parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
+    parameter logic [63:0] RAM_BYTES = 64'h8_0000_0000,       // 32 GB: 4 stacks of 8 GB
+    parameter bit          LINKED    = 1'b0,                  // 1 = other dies are attached
     parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
     parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
-    localparam int unsigned M        = 1 + DMA_CH * LANES,
+    localparam int unsigned GM       = DMA_CH * LANES,        // fabric masters 1..GM are the DMA lanes
+    localparam int unsigned M        = GM + 2,                // and the last is the links to other dies
     localparam int unsigned TW       = $clog2(M),
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
 )(
@@ -55,6 +57,26 @@ module brians_chip
     // test status
     output logic                    exit_valid,
     output logic [63:0]             exit_code,
+    // requests from other dies: a fabric master port (rtl/pkg2/pkg_port.sv); tie lk_req low if unused
+    input  logic                    lk_req,
+    input  logic                    lk_we,
+    input  logic                    lk_line,
+    input  logic [63:0]             lk_addr,
+    input  logic [63:0]             lk_wdata,
+    input  logic [7:0]              lk_wmask,
+    output logic                    lk_gnt,
+    output logic [63:0]             lk_rdata,
+    output logic [511:0]            lk_rline,
+    // this die's requests to other dies: addresses with bit 47 set (rtl/pkg2/pkg_link_pkg.sv).
+    // With LINKED = 0 they read 0 like any other unused address.
+    output logic                    eg_req,
+    output logic                    eg_we,
+    output logic                    eg_line,
+    output logic [63:0]             eg_addr,
+    output logic [63:0]             eg_wdata,
+    output logic [7:0]              eg_wmask,
+    input  logic                    eg_ack,
+    input  logic [511:0]            eg_rline,
     // telemetry
     output logic [NUM_CORES-1:0]    core_stall,
     output logic [63:0]             minstret [NUM_CORES]
@@ -123,12 +145,25 @@ module brians_chip
         .g_clk_en(g_clk_en), .g_rst_n(g_rst_n), .g_cfg_we(g_cfg_we), .g_cfg_addr(g_cfg_addr),
         .g_cfg_data(g_cfg_data), .g_cfg_pid(g_cfg_pid), .g_rd_addr(g_rd_addr), .g_rd_data(g_rd_data),
         .g_done(g_done),
-        .l_req(m_req[M-1:1]), .l_we(m_we[M-1:1]), .l_line(m_line[M-1:1]), .l_addr(m_addr[M-1:1]),
-        .l_wline(m_wline[M-1:1]), .l_lmask(m_lmask[M-1:1]), .l_gnt(m_gnt[M-1:1]), .l_rline(m_rline[M-1:1]),
+        .l_req(m_req[GM:1]), .l_we(m_we[GM:1]), .l_line(m_line[GM:1]), .l_addr(m_addr[GM:1]),
+        .l_wline(m_wline[GM:1]), .l_lmask(m_lmask[GM:1]), .l_gnt(m_gnt[GM:1]), .l_rline(m_rline[GM:1]),
         .irq_meip(gpu_meip), .irq_any(gpu_irq)
     );
-    assign m_wdata[M-1:1] = '0;
-    assign m_wmask[M-1:1] = '0;
+    assign m_wdata[GM:1] = '0;
+    assign m_wmask[GM:1] = '0;
+
+    // ---------------- links to other dies ----------------
+    assign m_req[M-1]   = lk_req;
+    assign m_we[M-1]    = lk_we;
+    assign m_line[M-1]  = lk_line;
+    assign m_addr[M-1]  = lk_addr;
+    assign m_wdata[M-1] = lk_wdata;
+    assign m_wmask[M-1] = lk_wmask;
+    assign m_wline[M-1] = '0;
+    assign m_lmask[M-1] = '0;
+    assign lk_gnt       = m_gnt[M-1];
+    assign lk_rdata     = m_rdata[M-1];
+    assign lk_rline     = m_rline[M-1];
 
     // ---------------- BriansBonerCores 3SAT/2SAT Accelerator (0x3000_2000) ----------------
     logic        bm_req, bm_we;
@@ -202,6 +237,20 @@ module brians_chip
     logic [63:0] io_addr, io_wdata, io_rdata;
     logic [7:0]  io_wmask;
     logic [511:0] io_rline;
+    // device requests: other dies' addresses leave through the links, the rest go to chip_periph
+    wire          io_out = LINKED && io_addr[63:47] == 17'd1;
+    logic         pio_ack;
+    logic [63:0]  pio_rdata;
+    logic [511:0] pio_rline;
+    assign eg_req   = io_req && io_out;
+    assign eg_we    = io_we;
+    assign eg_line  = io_line;
+    assign eg_addr  = io_addr;
+    assign eg_wdata = io_wdata;
+    assign eg_wmask = io_wmask;
+    assign io_ack   = io_out ? eg_ack : pio_ack;
+    assign io_rdata = io_out ? eg_rline[63:0] : pio_rdata;
+    assign io_rline = io_out ? eg_rline : pio_rline;
     chip_fabric #(.M(M), .NCH(NCH), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_fabric (
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
@@ -218,8 +267,8 @@ module brians_chip
     chip_periph #(.NUM_HARTS(NUM_CORES), .NCH(NCH), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
                   .GPU_WIN_BYTES(GPU_WIN_BYTES)) u_periph (
         .clk(clk), .rst_n(rst_sync_n),
-        .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
-        .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline),
+        .io_req(io_req && !io_out), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
+        .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(pio_ack), .io_rdata(pio_rdata), .io_rline(pio_rline),
         .gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_wdata(gm_wdata), .gm_wmask(gm_wmask),
         .gm_ack(gm_ack), .gm_rdata(gm_rdata),
         .bm_req(bm_req), .bm_we(bm_we), .bm_addr(bm_addr), .bm_wdata(bm_wdata), .bm_rdata(bm_rdata),
@@ -235,5 +284,5 @@ module brians_chip
         .exit_valid(exit_valid), .exit_code(exit_code)
     );
 
-    wire unused_ok = &{1'b0, g_pid, m_rdata[M-1:1], commit_valid[0]};
+    wire unused_ok = &{1'b0, g_pid, m_rdata[GM:1], commit_valid[0]};
 endmodule : brians_chip

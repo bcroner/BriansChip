@@ -30,3 +30,18 @@ jobs:
 
       - name: Official riscv-tests on the chip's CPU (rv64ui um ua uc uf ud mi si)
         run: make isa
+
+  second-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Verilator and the RISC-V toolchain
+        run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-unknown-elf
+
+      - name: Lint the second package
+        run: make pkg2-lint
+
+      - name: Both packages together (CPUs, graphics, computing, screens)
+        run: make pkg2 JOBS=4

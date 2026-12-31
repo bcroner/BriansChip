@@ -9,10 +9,15 @@ with HBM.
 | CPU | 4 BriansRISCV cores: 10-wide out-of-order RV64GC (IMAFDC) with M/S/U modes, Sv39 MMU and PMP, 640-entry ROB, TAGE; 32 KB L1I and 8 KB L1D each |
 | GPU | 256 BriansArch groups x 256 hierarchical units x 256 NAND gates = **16.8 million NAND gates**, 12 exports per cluster; each group has its own clock gate and reset |
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
-| memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
+| memory | 4 HBM3 stacks, 128 pseudo-channel ports, 32 GB (4 x 8 GB), interleaved by 64-byte line |
 | 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions (loaded and started by the CPU), a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware search engine (4,096-level decision stack, backtracking, UNSAT detection) |
 | devices | boot ROM, CLINT timer, PLIC, 16550 UART, test status |
 | size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
+
+This die is the **BriansArch die of a two-package, eight-die system**. The
+second package, with two BriansOmnibus CPUs and two BWGFGPU graphics dies, is
+in `rtl/pkg2`: see [docs/PACKAGE2.md](docs/PACKAGE2.md). BriansArch does the
+general GPU computing; only BWGFGPU drives screens.
 
 Everything in `rtl/` is synthesizable SystemVerilog. The HBM controller and
 PHY are the target process's IP; the chip connects to them through one port
@@ -95,8 +100,9 @@ and copies results back. Each group's `done` raises an interrupt.
 | `0x1000_0000` | UART: 16550A, byte registers at offsets 0-7 |
 | `0x2000_0000` | GPU controller registers (below) |
 | `0x3000_2000` | BriansBonerCores 3SAT accelerator, 32-bit registers (below) |
-| `0x8000_0000` | HBM, 64 GB (cacheable) |
+| `0x8000_0000` | HBM, 32 GB (cacheable) |
 | `0x100_0000_0000` | GPU group windows, 1 GB per group |
+| bit 47 set | another die, when linked (docs/PACKAGE2.md) |
 
 GPU controller (`rtl/chip/gpu_ctrl.sv`, C names in `sw/brc.h`):
 
@@ -172,7 +178,9 @@ make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels
 make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
-make test        # lint, build, sw, isa
+make pkg2-lint   # lint of the second package
+make pkg2        # both packages together (docs/PACKAGE2.md)
+make test        # lint, pkg2-lint, build, sw, isa, pkg2
 ```
 
 `obj_dir/Vbrians_chip +elf=prog.elf [+gpu] [+hbmlat=N] [+verbose]`

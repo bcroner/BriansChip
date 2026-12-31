@@ -1,0 +1,8 @@
+`verilator_config
+// BriansOmnibus's and BWGFGPU's files are linted in their own repositories
+lint_off -rule WIDTHEXPAND  -file "*rtl/omnibus/*"
+lint_off -rule GENUNNAMED   -file "*rtl/omnibus/*"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/omnibus/*"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/bwgf/*"
+lint_off -rule TIMESCALEMOD
+lint_off -rule UNUSEDPARAM  -file "*rtl/omnibus/*"
