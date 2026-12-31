@@ -55,10 +55,11 @@ lint-full:
 # Verilator 5.054 crashes (endless recursion in its expand step) on the GPU
 # unit's switch. Try one unit first, about a second, and leave that step out
 # only where it crashes.
-$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
+build/vlflags: rtl/gpu/nand_unit_hier.sv
 	@mkdir -p build
-	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier rtl/gpu/nand_unit_hier.sv >build/probe.log 2>&1; \
-	  then : > build/vlflags; else echo "-fno-expand" > build/vlflags; echo "this Verilator crashes on the GPU unit: building with -fno-expand"; fi
+	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier $< >build/probe.log 2>&1; \
+	  then : > $@; else echo "-fno-expand" > $@; echo "this Verilator crashes on the GPU unit: building with -fno-expand"; fi
+$(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp build/vlflags
 	verilator -O2 $$(cat build/vlflags) --cc --exe --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(SIMP) \
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
@@ -103,9 +104,9 @@ pkg2-lint:
 	verilator --lint-only -Wall $(WNO) lint/pkg2.vlt -GNCH=8 -GLANES=8 --top-module package2 $(PKG2) $(FAB) $(BONER)
 
 SIM2 := obj_dir/pkg2/Vtwo_packages
-$(SIM2): $(RTL) $(PKG2) tb/two_packages.sv tb/tb_two_packages.cpp sim/*.hpp
+$(SIM2): $(RTL) $(PKG2) tb/two_packages.sv tb/tb_two_packages.cpp sim/*.hpp build/vlflags
 	mkdir -p obj_dir/pkg2
-	verilator -O2 --cc --exe --build -j $(JOBS) -Mdir obj_dir/pkg2 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD $(DEFS) -GNCH=4 -GUNITS=32 \
+	verilator -O2 $$(cat build/vlflags) --cc --exe --build -j $(JOBS) -Mdir obj_dir/pkg2 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD $(DEFS) -GNCH=4 -GUNITS=32 \
 	  --top-module two_packages $(RTL) $(PKG2) tb/two_packages.sv $(CURDIR)/tb/tb_two_packages.cpp \
 	  -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim -DTB_NCH=4 -DTB_UNITS=32"
 
