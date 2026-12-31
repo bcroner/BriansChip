@@ -205,8 +205,8 @@ module chip_periph #(
                     bhbm_assign_f   <= bm_wdata[17];
                 end
                 if (bm_addr == 8'hA4) bhbm_probe_var <= bm_wdata[11:0];
-                if (bm_addr == 8'h70) bhbm_base_addr <= bm_wdata;
-                if (bm_addr == 8'h74) bhbm_beats     <= bm_wdata[15:0];
+                if (bm_addr == 8'h70 && !bhbm_busy) bhbm_base_addr <= bm_wdata;
+                if (bm_addr == 8'h74 && !bhbm_busy) bhbm_beats     <= bm_wdata[15:0];
                 if (bm_addr == 8'h78) bhbm_start     <= bm_wdata[0];
             end
             uart_tx_valid <= u_tx_valid;      // registered for the testbench

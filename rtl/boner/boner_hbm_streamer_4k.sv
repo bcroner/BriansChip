@@ -91,7 +91,8 @@ module boner_hbm_streamer_4k #(
                 falses_bank[assign_var[11:8]][assign_var[7:0]] <= assign_false;
             end
             if (start && !busy) begin
-                busy <= 1'b1; done <= 1'b0;
+                // a run of no beats is done at once (no answer would ever end it)
+                busy <= (num_hbm_beats != 16'd0); done <= (num_hbm_beats == 16'd0);
                 req_sent <= 16'd0; beats_processed <= 16'd0;
                 hbm_req_valid <= (num_hbm_beats != 16'd0);
                 hbm_req_addr  <= base_line_addr;

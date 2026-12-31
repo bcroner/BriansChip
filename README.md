@@ -126,7 +126,7 @@ BriansBonerCores accelerator (`rtl/boner/`, C names and helpers in
 | `0x48` | RUN: bits 3:0 start cores (0 holds a core at pc 0 and clears its halt); read: bits 7:4 halted |
 | `0x50`-`0x64` | 2-SAT edge DMA: BASE, CFG (count, destination vector register, core mask), CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bits 31:16 edges streamed), IDX / DATA (edge table, 256 words) |
 | `0x70`-`0x7C` | HBM clause streamer on HBM channel NCH-1: ADDR (channel line), BEATS, CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bit 2 contradiction, bits 31:16 beats) |
-| `0x80`-`0x9C` | CDCL engine: CFG (variables, beats), BASE_ADDR, CTRL (1 = solve, 0 = stop and clear the result bits), STATUS (bit 0 busy, bit 1 SAT, bit 2 UNSAT, bit 3 aborted: decision stack full), DECISIONS, CONFLICTS, CLAUSE_IDX / CLAUSE_DATA (clause table: 64 lines of 16 packed 12-bit-variable edges) |
+| `0x80`-`0x9C` | CDCL engine: CFG (variables, beats), BASE_ADDR (first clause line; bit 31: from HBM channel NCH-1 instead of the table), CTRL (1 = solve, 0 = stop, also mid-search, and clear the result bits), STATUS (bit 0 busy, bit 1 SAT, bit 2 UNSAT, bit 3 aborted: decision stack full), DECISIONS, CONFLICTS, CLAUSE_IDX / CLAUSE_DATA (clause table: 64 lines of 16 packed 12-bit-variable edges) |
 | `0xA0` | streamer variables: write `var \| 1<<16` (true) `\| 1<<17` (false) to set one, `1<<31` to clear all; read: NCH (HBM pseudo-channels) |
 | `0xA4` | streamer probe: write a variable; read bit 0 true, bit 1 false |
 
@@ -143,11 +143,23 @@ BriansBonerCores accelerator (`rtl/boner/`, C names and helpers in
 4. has the search engine prove one formula SAT (after a conflict and a
    backtrack) and one UNSAT (two conflicts, decision stack exhausted).
 
-The streamer reads HBM channel NCH-1 directly and owns it while it runs,
-so software should start it only when nothing else is using that channel
-(read back what it wrote first: stores are posted). The search engine keeps
-each decision and backtracks to the most recent one it has not flipped; it
-does not learn clauses, and its clauses come from its own 64-line table.
+`sw/boner_selftest.c` is a shorter check of the DMA and the search engine.
+`sw/boner_stress.c` covers the hard cases: searches over 40 and 81 variables,
+stopping a search midway, resetting the block with reads in flight, core
+interrupts, and passes from HBM while three harts and two GPU DMA channels use
+the same channel.
+
+The streamer and the search engine read HBM channel NCH-1 through
+`rtl/chip/hbm_share.sv`, which shares it with the fabric and routes each
+answer by its tag, so they can run while everything else does. Software only
+has to read back the clause lines it wrote before starting them (stores are
+posted). ADDR, BEATS, CFG and BASE_ADDR do not change while their unit is busy.
+
+The search engine takes its clauses from its own 64-line table, or from HBM (up
+to 4,095 lines). They are two-literal implications. CFG's variable count must be the
+highest variable any of them uses. The engine keeps each decision and
+backtracks to the most recent one it has not flipped; it does not learn
+clauses, so hard formulas can take exponential time.
 
 ## Running a GPU program from the CPU
 
@@ -169,7 +181,7 @@ Needs Verilator 5 (5.020, Ubuntu's, or newer), `gcc-riscv64-unknown-elf`, and gi
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, boner_selftest, boner_stress, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
@@ -206,6 +218,7 @@ Results (`+hbmlat=100`):
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
 | hello and smp_demo on 4 harts; irq_test | pass |
 | boner_demo: 2-SAT edge DMA, 4 cores loaded and run from the CPU, HBM clause stream propagation and contradiction, CDCL SAT and UNSAT | pass |
+| boner_selftest; boner_stress (`+hbmlat=` 1, 7, 100, 300) | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 
 Lint: `make lint` (everything, small) and `make lint-full` (all chip-level

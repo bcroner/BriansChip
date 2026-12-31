@@ -45,7 +45,10 @@ module boner_dma_2sat (
 
             case (state)
                 IDLE: begin
-                    if (dma_start && dma_edge_count != 16'd0) begin
+                    if (dma_start && dma_edge_count == 16'd0) begin
+                        edges_streamed <= 16'd0;          // nothing to move: done at once
+                        state <= DONE;
+                    end else if (dma_start) begin
                         cur_addr <= dma_base_addr; rem_edges <= dma_edge_count;
                         cur_vreg <= (dma_dst_vreg_base == 5'd0) ? 5'd1 : dma_dst_vreg_base;
                         lane_cnt <= 3'd0; pack_buf <= 256'd0; edges_streamed <= 16'd0;

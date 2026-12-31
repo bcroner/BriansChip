@@ -55,23 +55,40 @@ module boner_cdcl_dispatcher #(
 
     logic [3:0]  bank_idx;
     logic [11:0] cur_var;
+    logic        quit;            // stopped during a clause pass: give up when it ends
 
     assign solve_busy     = (state != ST_IDLE) && (state != ST_DONE);
     assign strm_base_addr = clause_base_addr;
     assign strm_num_beats = clause_num_beats;
 
-    // Find next unassigned variable >= 2
+    // Hierarchical 16-bank x 256-bit priority encoder for next unassigned variable >= 2
+    logic [15:0] bank_has_free;
+    logic [7:0]  bank_first_free [0:15];
+    always_comb begin
+        for (int b = 0; b < 16; b++) begin
+            logic [255:0] free_bits;
+            free_bits = ~(trues_mem[b] | falses_mem[b]);
+            if (b == 0) free_bits[1:0] = 2'b00; // variables 0 and 1 are reserved constants
+            bank_has_free[b]   = 1'b0;
+            bank_first_free[b] = 8'd0;
+            for (int i = 0; i < 256; i++) begin
+                if (!bank_has_free[b] && free_bits[i] && ({4'(b), 8'(i)} <= num_vars)) begin
+                    bank_has_free[b]   = 1'b1;
+                    bank_first_free[b] = 8'(i);
+                end
+            end
+        end
+    end
+
     logic        found_unassigned;
     logic [11:0] next_unassigned_var;
     always_comb begin
         found_unassigned    = 1'b0;
         next_unassigned_var = 12'd2;
-        for (int v = 2; v < 4096; v++) begin
-            if (!found_unassigned && (12'(v) <= num_vars)) begin
-                if (!trues_mem[v[11:8]][v[7:0]] && !falses_mem[v[11:8]][v[7:0]]) begin
-                    found_unassigned    = 1'b1;
-                    next_unassigned_var = 12'(v);
-                end
+        for (int b = 0; b < 16; b++) begin
+            if (!found_unassigned && bank_has_free[b]) begin
+                found_unassigned    = 1'b1;
+                next_unassigned_var = {4'(b), bank_first_free[b]};
             end
         end
     end
@@ -90,6 +107,7 @@ module boner_cdcl_dispatcher #(
             sat_found      <= 1'b0;
             unsat_proven   <= 1'b0;
             aborted        <= 1'b0;
+            quit           <= 1'b0;
             conflict_count <= 32'd0;
             decision_count <= 32'd0;
             for (int b = 0; b < 16; b++) begin
@@ -100,7 +118,14 @@ module boner_cdcl_dispatcher #(
             strm_seed_we <= 1'b0;
             strm_start   <= 1'b0;
 
-            case (state)
+            if (state == ST_IDLE) quit <= 1'b0;
+            else if (!solve_start) quit <= 1'b1;
+
+            if ((!solve_start || quit) && (state == ST_SEED_LOAD || state == ST_LAUNCH ||
+                                 state == ST_EVAL || state == ST_BACKJUMP)) begin
+                // stop: give the search up (a clause pass in flight ends first)
+                state <= ST_IDLE;
+            end else case (state)
                 ST_IDLE: begin
                     if (solve_start) begin
                         sat_found      <= 1'b0;
@@ -114,7 +139,7 @@ module boner_cdcl_dispatcher #(
                             falses_mem[b] <= 256'd0;
                         end
                         // Initial branch: assign variable 2 = TRUE (1)
-                        trues_mem[0][2]  <= 1'b1;
+                        trues_mem[0]     <= 256'd4;
                         stack_var[0]     <= 12'd2;
                         stack_phase[0]   <= 1'b1;
                         stack_flipped[0] <= 1'b0;
@@ -157,7 +182,7 @@ module boner_cdcl_dispatcher #(
                     end else if (sp < MAX_DEPTH[$clog2(MAX_DEPTH):0]) begin
                         // Push next decision onto stack (try TRUE first)
                         cur_var                                      <= next_unassigned_var;
-                        trues_mem[next_unassigned_var[11:8]][next_unassigned_var[7:0]] <= 1'b1;
+                        trues_mem[next_unassigned_var[11:8]] <= trues_mem[next_unassigned_var[11:8]] | (256'd1 << next_unassigned_var[7:0]);
                         stack_var[sp[$clog2(MAX_DEPTH)-1:0]]         <= next_unassigned_var;
                         stack_phase[sp[$clog2(MAX_DEPTH)-1:0]]       <= 1'b1;
                         stack_flipped[sp[$clog2(MAX_DEPTH)-1:0]]     <= 1'b0;
@@ -183,8 +208,9 @@ module boner_cdcl_dispatcher #(
                         if (!stack_flipped[top]) begin
                             // Flip branch phase at current decision level
                             automatic logic next_p = ~stack_phase[top];
-                            trues_mem[v[11:8]][v[7:0]]  <= next_p;
-                            falses_mem[v[11:8]][v[7:0]] <= ~next_p;
+                            automatic logic [255:0] bit_mask = (256'd1 << v[7:0]);
+                            trues_mem[v[11:8]]  <= next_p ? (trues_mem[v[11:8]] | bit_mask)  : (trues_mem[v[11:8]] & ~bit_mask);
+                            falses_mem[v[11:8]] <= next_p ? (falses_mem[v[11:8]] & ~bit_mask) : (falses_mem[v[11:8]] | bit_mask);
                             stack_phase[top]            <= next_p;
                             stack_flipped[top]          <= 1'b1;
                             decision_count              <= decision_count + 32'd1;
@@ -192,8 +218,9 @@ module boner_cdcl_dispatcher #(
                             state                       <= ST_SEED_LOAD;
                         end else begin
                             // Both phases exhausted at this level: unassign and pop stack
-                            trues_mem[v[11:8]][v[7:0]]  <= 1'b0;
-                            falses_mem[v[11:8]][v[7:0]] <= 1'b0;
+                            automatic logic [255:0] clr_mask = ~(256'd1 << v[7:0]);
+                            trues_mem[v[11:8]]  <= trues_mem[v[11:8]] & clr_mask;
+                            falses_mem[v[11:8]] <= falses_mem[v[11:8]] & clr_mask;
                             sp                          <= sp - 1;
                         end
                     end
