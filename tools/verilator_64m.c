@@ -1,8 +1,16 @@
+// Runs verilator_bin on a thread with a 64 MB stack. macOS gives the main
+// thread 8 MB, which is too little for Verilator on this chip. The Makefile
+// builds this on macOS and passes the path of verilator_bin.
 #include <pthread.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
+
+#ifndef VERILATOR_BIN_PATH
+#define VERILATOR_BIN_PATH "/opt/homebrew/opt/verilator/bin/verilator_bin"
+#endif
 
 extern char **environ;
 static char **g_argv;
@@ -10,7 +18,7 @@ static char **g_argv;
 static void *worker(void *arg) {
     (void)arg;
     pid_t pid;
-    int rc = posix_spawn(&pid, "/opt/homebrew/Cellar/verilator/5.054/bin/verilator_bin", NULL, NULL, g_argv, environ);
+    int rc = posix_spawn(&pid, VERILATOR_BIN_PATH, NULL, NULL, g_argv, environ);
     if (rc != 0) return (void *)(intptr_t)1;
     int status = 0;
     waitpid(pid, &status, 0);

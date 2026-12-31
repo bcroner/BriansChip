@@ -4,7 +4,7 @@
 // hardware branching, conflict backjumping, and UNSAT exhaustion detection.
 module boner_cdcl_dispatcher #(
     parameter int unsigned CAW       = 28,
-    parameter int unsigned MAX_DEPTH = 64
+    parameter int unsigned MAX_DEPTH = 4096
 )(
     input  logic           clk,
     input  logic           rst_n,
@@ -16,6 +16,7 @@ module boner_cdcl_dispatcher #(
     output logic           solve_busy,
     output logic           sat_found,
     output logic           unsat_proven,
+    output logic           aborted,          // decision stack full: neither SAT nor UNSAT shown
     output logic [31:0]    conflict_count,
     output logic [31:0]    decision_count,
     // Interface to boner_hbm_streamer_4k
@@ -54,6 +55,7 @@ module boner_cdcl_dispatcher #(
 
     logic [3:0]  bank_idx;
     logic [11:0] cur_var;
+    logic        quit;            // stopped during a clause pass: give up when it ends
 
     assign solve_busy     = (state != ST_IDLE) && (state != ST_DONE);
     assign strm_base_addr = clause_base_addr;
@@ -104,6 +106,8 @@ module boner_cdcl_dispatcher #(
             strm_start     <= 1'b0;
             sat_found      <= 1'b0;
             unsat_proven   <= 1'b0;
+            aborted        <= 1'b0;
+            quit           <= 1'b0;
             conflict_count <= 32'd0;
             decision_count <= 32'd0;
             for (int b = 0; b < 16; b++) begin
@@ -114,11 +118,19 @@ module boner_cdcl_dispatcher #(
             strm_seed_we <= 1'b0;
             strm_start   <= 1'b0;
 
-            case (state)
+            if (state == ST_IDLE) quit <= 1'b0;
+            else if (!solve_start) quit <= 1'b1;
+
+            if ((!solve_start || quit) && (state == ST_SEED_LOAD || state == ST_LAUNCH ||
+                                 state == ST_EVAL || state == ST_BACKJUMP)) begin
+                // stop: give the search up (a clause pass in flight ends first)
+                state <= ST_IDLE;
+            end else case (state)
                 ST_IDLE: begin
                     if (solve_start) begin
                         sat_found      <= 1'b0;
                         unsat_proven   <= 1'b0;
+                        aborted        <= 1'b0;
                         conflict_count <= 32'd0;
                         decision_count <= 32'd1;
                         sp             <= '0;
@@ -179,8 +191,10 @@ module boner_cdcl_dispatcher #(
                         bank_idx                                     <= 4'd0;
                         state                                        <= ST_SEED_LOAD;
                     end else begin
-                        sat_found <= 1'b1;
-                        state     <= ST_DONE;
+                        // out of decision levels before every variable is
+                        // assigned: no answer (this used to report SAT)
+                        aborted <= 1'b1;
+                        state   <= ST_DONE;
                     end
                 end
 
@@ -214,6 +228,11 @@ module boner_cdcl_dispatcher #(
 
                 ST_DONE: begin
                     if (!solve_start) begin
+                        // stop: the result flags go back to 0 (the counters stay),
+                        // so the next solve's flags cannot be read stale
+                        sat_found    <= 1'b0;
+                        unsat_proven <= 1'b0;
+                        aborted      <= 1'b0;
                         state <= ST_IDLE;
                     end
                 end

@@ -1,13 +1,15 @@
 // BriansChip: a BriansRISCV CPU cluster and BriansArch NAND groups on one die,
 // with HBM.
 //
-//   CPU      NUM_CORES BriansRISCV cores (10-wide out-of-order RV64IM), each
+//   CPU      NUM_CORES BriansRISCV cores (10-wide out-of-order RV64GC), each
 //            with a 32 KB L1I and an 8 KB L1D (cpu_cluster.sv)
 //   GPU      GROUPS BriansArch groups of UNITS hierarchical 256-NAND units
 //            (256 x 256 x 256 = 16.8 million NAND gates at full size), each
 //            group with its own clock gate and reset (nand_group.sv)
 //   GPU ctrl registers, per-group windows, DMA_CH DMA channels of LANES
 //            lanes each, done interrupts (gpu_ctrl.sv, gpu_dma.sv)
+//   3SAT     BriansBonerCores accelerator; its clause streamer and search
+//            engine share HBM channel NCH-1 with the fabric (hbm_share.sv)
 //   Fabric   CPU port + DMA lanes to NCH HBM pseudo-channel ports and the MMIO
 //            devices (chip_fabric.sv)
 //   Devices  boot ROM, CLINT, UART, test status (chip_periph.sv)
@@ -15,7 +17,7 @@
 // Boot: every hart starts in the boot ROM at 0x1000 and jumps to RAM_BASE,
 // where software (loaded into HBM by the boot flow or the testbench) runs.
 // The HBM ports connect to the HBM controller and PHY IP of the target
-// process (one port per pseudo-channel); see docs/ARCHITECTURE.md.
+// process (one port per pseudo-channel); see README.md.
 module brians_chip
     import riscv_mclass_pkg::*;
 #(
@@ -30,7 +32,7 @@ module brians_chip
     parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
     parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
     localparam int unsigned M        = 1 + DMA_CH * LANES,
-    localparam int unsigned TW       = $clog2(M),
+    localparam int unsigned TW       = $clog2(M + 2),     // the masters and the 3SAT accelerator's two readers
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
 )(
     input  logic                    clk,
@@ -133,15 +135,23 @@ module brians_chip
     // ---------------- BriansBonerCores 3SAT/2SAT Accelerator (0x3000_2000) ----------------
     logic        bm_req, bm_we;
     logic [7:0]  bm_addr;
-    logic [31:0] bm_wdata, bm_rdata;
+    logic [31:0] bm_wdata;
+    logic [63:0] bm_rdata;
+    logic        beng_req_valid, beng_req_ready, beng_rsp_valid, beng_flush;
+    /* verilator lint_off UNUSEDSIGNAL */   // the channel's address bits only
+    logic [27:0] beng_req_addr;
+    /* verilator lint_on UNUSEDSIGNAL */
     /* verilator lint_off PINCONNECTEMPTY */
     boner_omnibus_mmio u_boner (
         .aclk(clk), .aresetn(rst_sync_n),
         .s_axi_awaddr(bm_addr), .s_axi_awvalid(bm_req && bm_we), .s_axi_awready(),
         .s_axi_wdata(bm_wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(bm_req && bm_we), .s_axi_wready(),
         .s_axi_bresp(), .s_axi_bvalid(), .s_axi_bready(1'b1),
-        .s_axi_araddr(bm_addr), .s_axi_arvalid(bm_req && !bm_we), .s_axi_arready(),
-        .s_axi_rdata(bm_rdata), .s_axi_rresp(), .s_axi_rvalid(), .s_axi_rready(1'b1)
+        .s_axi_araddr(bm_addr), .s_axi_arvalid(1'b0), .s_axi_arready(),
+        .s_axi_rdata(), .s_axi_rresp(), .s_axi_rvalid(), .s_axi_rready(1'b1),
+        .c_raddr(bm_addr), .c_rdata(bm_rdata),
+        .e_req_valid(beng_req_valid), .e_req_ready(beng_req_ready), .e_req_addr(beng_req_addr),
+        .e_rsp_valid(beng_rsp_valid), .e_rsp_rdata(hbm_rsp_rdata[NCH-1]), .e_flush(beng_flush)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
@@ -152,49 +162,63 @@ module brians_chip
     logic [NCH-1:0][63:0]    fab_hbm_req_wmask;
     logic [NCH-1:0][TW-1:0]  fab_hbm_req_tag;
 
-    logic           bhbm_start, bhbm_req_valid, bhbm_busy, bhbm_done, bhbm_conflict;
+    logic           bhbm_start, bhbm_req_valid, bhbm_req_ready, bhbm_rsp_valid, bhbm_busy, bhbm_done, bhbm_conflict;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [31:0]    bhbm_base_addr;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [CAW-1:0] bhbm_req_addr;
     logic [15:0]    bhbm_beats, bhbm_processed;
+    logic           bhbm_clear, bhbm_assign_we, bhbm_assign_t, bhbm_assign_f;
+    logic [11:0]    bhbm_assign_var, bhbm_probe_var;
+    logic [1:0]     bhbm_probe;
 
     boner_hbm_streamer_4k #(.CAW(CAW)) u_boner_hbm4k (
         .clk(clk), .rst_n(rst_sync_n),
         .seed_we(1'b0), .seed_bank(4'd0), .seed_trues(256'd0), .seed_falses(256'd0),
+        .clear_all(bhbm_clear), .assign_we(bhbm_assign_we), .assign_var(bhbm_assign_var),
+        .assign_true(bhbm_assign_t), .assign_false(bhbm_assign_f),
+        .probe_var(bhbm_probe_var), .probe(bhbm_probe),
         .start(bhbm_start), .base_line_addr(CAW'(bhbm_base_addr)), .num_hbm_beats(bhbm_beats),
-        .hbm_req_valid(bhbm_req_valid), .hbm_req_ready(hbm_req_ready[NCH-1]),
+        .hbm_req_valid(bhbm_req_valid), .hbm_req_ready(bhbm_req_ready),
         .hbm_req_addr(bhbm_req_addr),
-        .hbm_rsp_valid(hbm_rsp_valid[NCH-1]),
+        .hbm_rsp_valid(bhbm_rsp_valid),
         .hbm_rsp_rdata(hbm_rsp_rdata[NCH-1]),
         .busy(bhbm_busy), .done(bhbm_done), .contradiction(bhbm_conflict),
         .beats_processed(bhbm_processed)
     );
 
-    always_comb begin
-        hbm_req_valid     = fab_hbm_req_valid;
-        hbm_req_we        = fab_hbm_req_we;
-        hbm_req_addr      = fab_hbm_req_addr;
-        hbm_req_wdata     = fab_hbm_req_wdata;
-        hbm_req_wmask     = fab_hbm_req_wmask;
-        hbm_req_tag       = fab_hbm_req_tag;
-        fab_hbm_req_ready = hbm_req_ready;
-        fab_hbm_rsp_valid = hbm_rsp_valid;
-        if (bhbm_busy) begin
-            hbm_req_valid[NCH-1]     = bhbm_req_valid;
-            hbm_req_we[NCH-1]        = 1'b0;
-            hbm_req_addr[NCH-1]      = bhbm_req_addr;
-            hbm_req_tag[NCH-1]       = '0;
-            fab_hbm_req_ready[NCH-1] = 1'b0;
-            fab_hbm_rsp_valid[NCH-1] = 1'b0;
+    // channels 0 .. NCH-2 are the fabric's alone; the last one is shared
+    generate
+        for (g = 0; g < NCH - 1; g++) begin : gen_hbm
+            assign hbm_req_valid[g]     = fab_hbm_req_valid[g];
+            assign hbm_req_we[g]        = fab_hbm_req_we[g];
+            assign hbm_req_addr[g]      = fab_hbm_req_addr[g];
+            assign hbm_req_wdata[g]     = fab_hbm_req_wdata[g];
+            assign hbm_req_wmask[g]     = fab_hbm_req_wmask[g];
+            assign hbm_req_tag[g]       = fab_hbm_req_tag[g];
+            assign fab_hbm_req_ready[g] = hbm_req_ready[g];
+            assign fab_hbm_rsp_valid[g] = hbm_rsp_valid[g];
         end
-    end
+    endgenerate
+    hbm_share #(.CAW(CAW), .TW(TW), .S_TAG(M), .E_TAG(M + 1)) u_share (
+        .clk(clk), .rst_n(rst_sync_n),
+        .f_valid(fab_hbm_req_valid[NCH-1]), .f_ready(fab_hbm_req_ready[NCH-1]), .f_we(fab_hbm_req_we[NCH-1]),
+        .f_addr(fab_hbm_req_addr[NCH-1]), .f_wdata(fab_hbm_req_wdata[NCH-1]), .f_wmask(fab_hbm_req_wmask[NCH-1]),
+        .f_tag(fab_hbm_req_tag[NCH-1]), .f_rsp_valid(fab_hbm_rsp_valid[NCH-1]),
+        .s_valid(bhbm_req_valid), .s_ready(bhbm_req_ready), .s_addr(bhbm_req_addr), .s_rsp_valid(bhbm_rsp_valid),
+        .e_valid(beng_req_valid), .e_ready(beng_req_ready), .e_addr(CAW'(beng_req_addr)),
+        .e_rsp_valid(beng_rsp_valid), .e_flush(beng_flush),
+        .hbm_valid(hbm_req_valid[NCH-1]), .hbm_ready(hbm_req_ready[NCH-1]), .hbm_we(hbm_req_we[NCH-1]),
+        .hbm_addr(hbm_req_addr[NCH-1]), .hbm_wdata(hbm_req_wdata[NCH-1]), .hbm_wmask(hbm_req_wmask[NCH-1]),
+        .hbm_tag(hbm_req_tag[NCH-1]), .rsp_valid(hbm_rsp_valid[NCH-1]), .rsp_tag(hbm_rsp_tag[NCH-1])
+    );
+
     // ---------------- fabric and devices ----------------
     logic        io_req, io_we, io_line, io_busy, io_ack;
     logic [63:0] io_addr, io_wdata, io_rdata;
     logic [7:0]  io_wmask;
     logic [511:0] io_rline;
-    chip_fabric #(.M(M), .NCH(NCH), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_fabric (
+    chip_fabric #(.M(M), .NCH(NCH), .CAW(CAW), .TW(TW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_fabric (
         .clk(clk), .rst_n(rst_sync_n),
         .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
         .m_wline(m_wline), .m_lmask(m_lmask), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
@@ -207,7 +231,7 @@ module brians_chip
         .io_wmask(io_wmask), .io_busy(io_busy), .io_ack(io_ack), .io_rdata(io_rdata), .io_rline(io_rline)
     );
 
-    chip_periph #(.NUM_HARTS(NUM_CORES), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
+    chip_periph #(.NUM_HARTS(NUM_CORES), .NCH(NCH), .RAM_BASE(RAM_BASE), .GPU_REGS(GPU_REGS), .GPU_WIN(GPU_WIN),
                   .GPU_WIN_BYTES(GPU_WIN_BYTES)) u_periph (
         .clk(clk), .rst_n(rst_sync_n),
         .io_req(io_req), .io_we(io_we), .io_line(io_line), .io_addr(io_addr), .io_wdata(io_wdata),
@@ -217,6 +241,9 @@ module brians_chip
         .bm_req(bm_req), .bm_we(bm_we), .bm_addr(bm_addr), .bm_wdata(bm_wdata), .bm_rdata(bm_rdata),
         .bhbm_start(bhbm_start), .bhbm_base_addr(bhbm_base_addr), .bhbm_beats(bhbm_beats),
         .bhbm_busy(bhbm_busy), .bhbm_done(bhbm_done), .bhbm_conflict(bhbm_conflict), .bhbm_processed(bhbm_processed),
+        .bhbm_clear(bhbm_clear), .bhbm_assign_we(bhbm_assign_we), .bhbm_assign_var(bhbm_assign_var),
+        .bhbm_assign_t(bhbm_assign_t), .bhbm_assign_f(bhbm_assign_f),
+        .bhbm_probe_var(bhbm_probe_var), .bhbm_probe(bhbm_probe),
         .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
         .gpu_irq(gpu_irq), .irq_meip(plic_meip), .irq_seip(plic_seip),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
