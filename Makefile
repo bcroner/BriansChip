@@ -27,7 +27,8 @@ SIMP := -GGROUPS=2 -GUNITS=32 -GNCH=4 -GDMA_CH=2 -GLANES=4
 SIMD := -DTB_GROUPS=2 -DTB_UNITS=32 -DTB_NCH=4 -DTB_TW=4
 
 JOBS  ?= 2
-RVGCC ?= riscv64-unknown-elf-gcc
+# Ubuntu's name for the compiler, or Homebrew's
+RVGCC ?= $(shell command -v riscv64-unknown-elf-gcc >/dev/null 2>&1 && echo riscv64-unknown-elf-gcc || echo riscv64-elf-gcc)
 RVFLAGS := -march=rv64imafdc_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles
 RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data

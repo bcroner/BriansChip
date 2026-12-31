@@ -175,7 +175,8 @@ clauses, so hard formulas can take exponential time.
 
 ## Build and test
 
-Needs Verilator 5 (5.020, Ubuntu's, or newer), `gcc-riscv64-unknown-elf`, and git.
+Needs Verilator 5 (5.020, Ubuntu's, or newer), a RISC-V compiler (Ubuntu:
+`gcc-riscv64-unknown-elf`; Homebrew: `riscv64-elf-gcc`), and git.
 
 ```
 make lint        # whole chip, all warnings (small configuration)
