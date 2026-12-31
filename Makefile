@@ -8,6 +8,7 @@
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
 #   make isa-vm      the Sv39 virtual-memory riscv-tests (ui/um/ua/uc/uf/ud; slow, needs picolibc)
 #   make pkg2-lint   lint of the second package (docs/PACKAGE2.md), all warnings
+#   make pkg8        all eight dies; needs bcroner/BriansBonerCores at $(BONERCORES)
 #   make pkg2        both packages together: CPUs, graphics, computing, screens
 #   make test        all of the above but lint-full
 
@@ -22,7 +23,7 @@ BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_clu
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
 # the second package (docs/PACKAGE2.md): BriansOmnibus x2 and BWGFGPU x2
 PKG  := rtl/pkg2/pkg_link_pkg.sv rtl/pkg2/pkg_fifo.sv rtl/pkg2/pkg_link.sv rtl/pkg2/pkg_router.sv rtl/pkg2/pkg_port.sv
-PKG2 := $(sort $(wildcard rtl/omnibus/*.sv)) $(sort $(wildcard rtl/bwgf/*.sv)) $(PKG) rtl/pkg2/omnibus_die.sv \
+PKG2 := $(sort $(wildcard rtl/omnibus/*.sv)) $(sort $(wildcard rtl/bwgf/*.sv)) $(PKG) rtl/pkg2/pkg_dma.sv rtl/pkg2/omnibus_die.sv \
         rtl/pkg2/bwgf_stream.sv rtl/pkg2/bwgf_die.sv rtl/pkg2/package2.sv
 FAB  := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/chip_fabric.sv
 DEFS := +define+BRV_RESET_PC=64\'h1000
@@ -40,7 +41,7 @@ RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
 SIM := obj_dir/Vbrians_chip
 
-.PHONY: lint lint-full build sw isa isa-vm pkg2 pkg2-lint test clean
+.PHONY: lint lint-full build sw isa isa-vm pkg2 pkg2-lint pkg8 test clean
 
 lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
@@ -113,7 +114,7 @@ $(SIM2): $(RTL) $(PKG2) tb/two_packages.sv tb/tb_two_packages.cpp sim/*.hpp
 
 build/pkg2/omni%.elf: sw/pkg2/omni%.c sw/pkg2/crt0.S sw/pkg2/pkg2.h sw/brc.h sw/link.ld
 	mkdir -p build/pkg2
-	$(RVGCC) -march=rv64ima_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -O2 -ffreestanding -Wall \
+	$(RVGCC) -march=rv64imafd_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -O2 -ffreestanding -Wall \
 	  -Wl,--no-warn-rwx-segments -T sw/link.ld sw/pkg2/crt0.S $< -o $@
 
 build/pkg2/arch.elf: sw/pkg2/arch.c sw/crt0.S sw/pkg2/pkg2.h sw/link.ld
@@ -125,6 +126,34 @@ pkg2: $(SIM2) build/pkg2/omni0.elf build/pkg2/omni1.elf build/pkg2/arch.elf
 	$(SIM2) build/pkg2/omni0.elf build/pkg2/omni1.elf build/pkg2/arch.elf +lat=60 +jitter=40 +ppm=build/pkg2/screen0.ppm
 	$(SIM2) build/pkg2/omni0.elf build/pkg2/omni1.elf build/pkg2/arch.elf +lat=5 +jitter=0
 	$(SIM2) build/pkg2/omni0.elf build/pkg2/omni1.elf build/pkg2/arch.elf +lat=20 +jitter=90
+
+# All eight dies: package 1 comes from a clone of bcroner/BriansBonerCores
+BONERCORES ?= ../BriansBonerCores
+P1   := $(BONERCORES)/obj_pkg
+SIM8 := obj_dir/pkg8/Vpackage2
+P8   := build/pkg8
+$(P1)/Vbonercores_pkg: FORCE
+	$(MAKE) -C $(BONERCORES) pkg-sim
+FORCE:
+$(SIM8): $(PKG2) $(FAB) $(BONER) tb/tb_eight_dies.cpp sw/pkg8/eight.h $(P1)/Vbonercores_pkg
+	for f in pkg_link_pkg pkg_fifo; do cmp rtl/pkg2/$$f.sv $(BONERCORES)/rtl/pkg/$$f.sv || exit 1; done
+	mkdir -p obj_dir/pkg8
+	verilator -O2 --cc --exe --build -j $(JOBS) -Mdir obj_dir/pkg8 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD $(DEFS) -GNCH=4 \
+	  --top-module package2 $(PKG2) $(FAB) $(BONER) $(CURDIR)/tb/tb_eight_dies.cpp $(abspath $(P1))/Vbonercores_pkg__ALL.a \
+	  -CFLAGS "-O1 -std=c++20 -I$(abspath $(P1))"
+$(P8)/omni%.elf: sw/pkg8/omni%.c sw/pkg8/eight.h sw/pkg2/crt0.S sw/pkg2/pkg2.h sw/link.ld
+	mkdir -p $(P8)
+	$(RVGCC) -march=rv64imafd_zicsr_zifencei -mabi=lp64 -mcmodel=medany -static -nostdlib -nostartfiles -O2 -ffreestanding -Wall \
+	  -Wl,--no-warn-rwx-segments -T sw/link.ld sw/pkg2/crt0.S $< -o $@
+$(P8)/cpu.elf $(P8)/agi.elf: $(P8)/%.elf: sw/pkg8/%.c sw/pkg8/eight.h
+	mkdir -p $(P8)
+	$(RVGCC) -march=rv64imc_zicsr_zifencei -DNUM_HARTS=2 -mabi=lp64 -mcmodel=medany -O2 -nostdlib -nostartfiles -ffreestanding -fno-builtin \
+	  -Wl,--no-warn-rwx-segments -I$(BONERCORES)/sw -I$(BONERCORES)/sw/libc_shim -T $(BONERCORES)/sw/link.ld $(BONERCORES)/sw/crt0.S $< -o $@
+ELF8 := $(P8)/cpu.elf $(P8)/agi.elf $(P8)/omni0.elf $(P8)/omni1.elf
+pkg8: $(SIM8) $(ELF8)
+	$(SIM8) $(ELF8) +lat=60 +jitter=40 +ppm=$(P8)/screen0.ppm
+	$(SIM8) $(ELF8) +lat=5 +jitter=0 +pkglat=3
+	$(SIM8) $(ELF8) +lat=20 +jitter=90 +pkglat=60
 
 test: lint pkg2-lint build sw isa pkg2
 

@@ -45,3 +45,24 @@ jobs:
 
       - name: Both packages together (CPUs, graphics, computing, screens)
         run: make pkg2 JOBS=4
+
+  eight-dies:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: BriansChip
+
+      - name: Checkout package 1
+        uses: actions/checkout@v4
+        with:
+          repository: bcroner/BriansBonerCores
+          ref: eight-dies
+          path: BriansBonerCores
+
+      - name: Install Verilator and the RISC-V toolchain
+        run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-unknown-elf
+
+      - name: All eight dies together
+        run: make -C BriansChip pkg8 JOBS=4

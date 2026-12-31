@@ -152,10 +152,20 @@ module omnibus_soc #(
         else if ((bn_awready && bn_wready) || bn_arready) bn_sent <= 1'b1;
     end
 
+    logic       tlb_write;
+    logic [1:0] tlb_st;
+    assign tlb_write = io_req && io_we && sel_smc && (io_addr[5:3] == 3'd6);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n)                       tlb_st <= 2'd0;
+        else if (!tlb_write || io_ack)    tlb_st <= 2'd0;
+        else                              tlb_st <= tlb_st + 2'd1;
+    end
+
     always_comb begin
         if (sel_ext)        io_ack = io_req && ext_ack;
         else if (sel_host)  io_ack = io_req && host_ack;
         else if (sel_boner) io_ack = io_req && bn_sent && (bn_bvalid || bn_rvalid);
+        else if (tlb_write) io_ack = (tlb_st == 2'd2);           // done only once every hart has the new entry
         else                io_ack = io_req;
     end
     logic wr;
@@ -214,7 +224,10 @@ module omnibus_soc #(
             for (int i = 0; i < 4; i = i + 1) mtimecmp[i] <= 64'hFFFF_FFFF_FFFF_FFFF;
         end else begin
             mtime         <= mtime + 64'd1;
-            tlb_we        <= 1'b0;
+            tlb_we        <= tlb_write && (tlb_st == 2'd0);
+            if (tlb_write && tlb_st == 2'd0) begin
+                tlb_slot <= io_wdata[3:0]; cfg_jit <= io_wdata[8]; cfg_valid <= io_wdata[9];
+            end
             uart_tx_valid <= 1'b0;
             if (uart_rx_valid && !rx_have) begin rx_have <= 1'b1; rx_byte <= uart_rx_data; end
             if (io_req && io_ack && !io_we && sel_uart && io_addr[2:0] == 3'd0) rx_have <= 1'b0;
@@ -234,7 +247,6 @@ module omnibus_soc #(
                     3'd3: smc_mask <= io_wdata[3:0];
                     3'd4: cfg_gva  <= io_wdata[51:0];
                     3'd5: cfg_hpa  <= io_wdata[51:0];
-                    3'd6: begin tlb_we <= 1'b1; tlb_slot <= io_wdata[3:0]; cfg_jit <= io_wdata[8]; cfg_valid <= io_wdata[9]; end
                     default: ;
                 endcase
             end

@@ -192,6 +192,7 @@ make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 progra
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make pkg2-lint   # lint of the second package
 make pkg2        # both packages together (docs/PACKAGE2.md)
+make pkg8        # all eight dies, with a clone of bcroner/BriansBonerCores beside this one
 make test        # lint, pkg2-lint, build, sw, isa, pkg2
 ```
 

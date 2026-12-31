@@ -1,4 +1,4 @@
-// BriansOmnibus instruction decoder: RV64IMA + Zicsr + Zifencei, the integer
+// BriansOmnibus instruction decoder: RV64IMAFD + Zicsr + Zifencei, the
 // vector subset of omnibus_vector_unit.sv, and the X-Omnibus custom-0 ops.
 //
 // X-Omnibus (opcode 0x0B, R-type). Results are zero-extended from the operand size.
@@ -14,7 +14,7 @@ module omnibus_decoder (
     output logic [4:0]  rs2,
     output logic [4:0]  rd,
     output logic [11:0] csr_addr,
-    output logic [3:0]  cls,
+    output logic [4:0]  cls,
     output logic [63:0] imm,
     output logic        use_rs1,
     output logic        use_rs2,
@@ -24,10 +24,10 @@ module omnibus_decoder (
     output logic        is_omnibus_custom,
     output logic        illegal
 );
-    localparam logic [3:0] C_ALU = 4'd0, C_BRANCH = 4'd1, C_JAL = 4'd2, C_JALR = 4'd3,
-        C_LOAD = 4'd4, C_STORE = 4'd5, C_AMO = 4'd6, C_MULDIV = 4'd7, C_SYS = 4'd8,
-        C_FENCE = 4'd9, C_FENCEI = 4'd10, C_VSET = 4'd11, C_VLOAD = 4'd12,
-        C_VSTORE = 4'd13, C_VALU = 4'd14, C_XOMNI = 4'd15;
+    localparam logic [4:0] C_ALU = 5'd0, C_BRANCH = 5'd1, C_JAL = 5'd2, C_JALR = 5'd3,
+        C_LOAD = 5'd4, C_STORE = 5'd5, C_AMO = 5'd6, C_MULDIV = 5'd7, C_SYS = 5'd8,
+        C_FENCE = 5'd9, C_FENCEI = 5'd10, C_VSET = 5'd11, C_VLOAD = 5'd12,
+        C_VSTORE = 5'd13, C_VALU = 5'd14, C_XOMNI = 5'd15, C_FP = 5'd16, C_VFP = 5'd17;
 
     logic [6:0] opcode, funct7;
     logic [2:0] funct3;
@@ -123,9 +123,44 @@ module omnibus_decoder (
                     use_rs1 = !funct3[2]; writes_rd = 1'b1; late_result = 1'b1;
                 end
             end
-            7'b0000111, 7'b0100111: begin                                              // vle<eew>.v, vse<eew>.v
-                cls = opcode[5] ? C_VSTORE : C_VLOAD; use_rs1 = 1'b1;
-                illegal = !vwidth_ok || (inst[31:26] != 6'd0) || !vm || (rs2 != 5'd0);
+            7'b0000111, 7'b0100111: begin                                              // FLW, FLD, FSW, FSD, vle<eew>.v, vse<eew>.v
+                use_rs1 = 1'b1;
+                if (funct3 == 3'b010 || funct3 == 3'b011) begin
+                    cls = opcode[5] ? C_STORE : C_LOAD;                                // the CPU routes the data to the FP registers
+                    if (opcode[5]) imm = imm_s;
+                end else begin
+                    cls = opcode[5] ? C_VSTORE : C_VLOAD;
+                    illegal = !vwidth_ok || (inst[31:26] != 6'd0) || !vm || (rs2 != 5'd0);
+                end
+            end
+            7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111: begin                      // FMADD, FMSUB, FNMSUB, FNMADD
+                cls = C_FP; illegal = inst[26];
+            end
+            7'b1010011: begin                                                          // OP-FP
+                cls = C_FP;
+                illegal = inst[26];                                                    // S and D only
+                case (inst[31:27])
+                    5'b00000, 5'b00001, 5'b00010, 5'b00011: ;                          // FADD, FSUB, FMUL, FDIV
+                    5'b01011: if (rs2 != 5'd0) illegal = 1'b1;                         // FSQRT
+                    5'b00100: if (funct3 > 3'b010) illegal = 1'b1;                     // FSGNJ*
+                    5'b00101: if (funct3 > 3'b001) illegal = 1'b1;                     // FMIN, FMAX
+                    5'b01000: if (rs2 != {4'd0, !inst[25]}) illegal = 1'b1;            // FCVT.S.D, FCVT.D.S
+                    5'b10100: begin                                                    // FLE, FLT, FEQ
+                        writes_rd = 1'b1; late_result = 1'b1;
+                        if (funct3 > 3'b010) illegal = 1'b1;
+                    end
+                    5'b11000: begin                                                    // FCVT.int.fmt
+                        writes_rd = 1'b1; late_result = 1'b1;
+                        if (rs2[4:2] != 3'd0) illegal = 1'b1;
+                    end
+                    5'b11010: begin use_rs1 = 1'b1; if (rs2[4:2] != 3'd0) illegal = 1'b1; end      // FCVT.fmt.int
+                    5'b11100: begin                                                    // FMV.X.fmt, FCLASS
+                        writes_rd = 1'b1; late_result = 1'b1;
+                        if (rs2 != 5'd0 || funct3 > 3'b001) illegal = 1'b1;
+                    end
+                    5'b11110: begin use_rs1 = 1'b1; if (rs2 != 5'd0 || funct3 != 3'b000) illegal = 1'b1; end   // FMV.fmt.X
+                    default:  illegal = 1'b1;
+                endcase
             end
             7'b1010111: begin
                 if (funct3 == 3'b111) begin                                            // vsetvli, vsetivli, vsetvl
@@ -133,6 +168,24 @@ module omnibus_decoder (
                     use_rs1 = (inst[31:30] != 2'b11);
                     use_rs2 = (inst[31:30] == 2'b10);
                     illegal = (inst[31:30] == 2'b10) && (inst[29:25] != 5'd0);
+                end else if (funct3 == 3'b001 || funct3 == 3'b101) begin               // OPFVV, OPFVF
+                    cls = C_VFP;
+                    case (funct6)
+                        6'b000000, 6'b000010, 6'b000100, 6'b000110, 6'b001000, 6'b001001, 6'b001010,   // add, sub, min, max, sgnj*
+                        6'b011000, 6'b011001, 6'b011011, 6'b011100, 6'b100000, 6'b100100,              // mfeq, mfle, mflt, mfne, div, mul
+                        6'b101000, 6'b101001, 6'b101010, 6'b101011,
+                        6'b101100, 6'b101101, 6'b101110, 6'b101111: illegal = !vm;                     // fused multiply-add
+                        6'b011101, 6'b011111, 6'b100001, 6'b100111: illegal = !vm || !funct3[2];       // mfgt, mfge, rdiv, rsub
+                        6'b010000: begin                                               // vfmv.f.s, vfmv.s.f
+                            cls = C_VALU; illegal = !vm || (funct3[2] ? (rs2 != 5'd0) : (rs1 != 5'd0));
+                        end
+                        6'b010111: begin                                               // vfmv.v.f, vfmerge.vfm
+                            cls = C_VALU; illegal = !funct3[2] || (vm ? (rs2 != 5'd0) : (rd == 5'd0));
+                        end
+                        6'b010010: illegal = !vm || funct3[2] || (rs1[4:3] != 2'b00) || (rs1[2:1] == 2'b10);  // vfcvt.*
+                        6'b010011: illegal = !vm || funct3[2] || (rs1 != 5'd0 && rs1 != 5'b10000);     // vfsqrt, vfclass
+                        default:   illegal = 1'b1;
+                    endcase
                 end else begin
                     cls = C_VALU;
                     vx = (funct3 == 3'b100) || (funct3 == 3'b110);
@@ -159,7 +212,7 @@ module omnibus_decoder (
                             6'b010111: illegal = vm ? (rs2 != 5'd0) : (rd == 5'd0);    // vmv.v.*, vmerge
                             default:   illegal = 1'b1;
                         endcase
-                    end else illegal = 1'b1;                                           // no vector FP in this core
+                    end else illegal = 1'b1;
                 end
             end
             7'b0001011: begin                                                          // X-Omnibus custom-0

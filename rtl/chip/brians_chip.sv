@@ -66,6 +66,8 @@ module brians_chip
     input  logic [63:0]             lk_addr,
     input  logic [63:0]             lk_wdata,
     input  logic [7:0]              lk_wmask,
+    input  logic [511:0]            lk_wline,
+    input  logic [63:0]             lk_lmask,
     output logic                    lk_gnt,
     output logic [63:0]             lk_rdata,
     output logic [511:0]            lk_rline,
@@ -161,8 +163,8 @@ module brians_chip
     assign m_addr[M-1]  = lk_addr;
     assign m_wdata[M-1] = lk_wdata;
     assign m_wmask[M-1] = lk_wmask;
-    assign m_wline[M-1] = '0;
-    assign m_lmask[M-1] = '0;
+    assign m_wline[M-1] = lk_wline;
+    assign m_lmask[M-1] = lk_lmask;
     assign lk_gnt       = m_gnt[M-1];
     assign lk_rdata     = m_rdata[M-1];
     assign lk_rline     = m_rline[M-1];

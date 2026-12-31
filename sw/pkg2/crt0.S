@@ -2,6 +2,8 @@
     .section .text.init, "ax"
     .globl _start
 _start:
+    li      t0, 0x2000            # floating point on
+    csrs    mstatus, t0
     csrr    a0, mhartid
     andi    a0, a0, 3
     la      sp, _stack_top

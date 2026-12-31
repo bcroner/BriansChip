@@ -1,5 +1,8 @@
 // BriansOmnibus hart: single-issue, in-order, five stages (IF ID EX MEM WB), machine mode.
-//   RV64IMA + Zicsr + Zifencei, integer RVV subset, X-Omnibus flag ops and CSRs.
+//   RV64IMAFD + Zicsr + Zifencei, RVV subset, X-Omnibus flag ops and CSRs.
+//   * Floating point executes in MEM, one operation at a time; vector floating point sends its
+//     elements through the same unit. All but divide and square root take one cycle there, which
+//     a real clock could not meet: fpu latency is where this design would need pipelining.
 //   * Every architectural side effect happens in MEM, so traps are precise.
 //   * Misaligned scalar loads and stores to RAM work in hardware (x86 guests need them).
 //   * Stores go through a four-entry store buffer. With CSR 0x7C0 = 0 (RVWMO) a store may
@@ -63,10 +66,10 @@ module omnibus_rv64_cpu #(
     output logic [4:0]   commit_rd,
     output logic [63:0]  commit_data
 );
-    localparam logic [3:0] C_BRANCH = 4'd1, C_JAL = 4'd2, C_JALR = 4'd3,
-        C_LOAD = 4'd4, C_STORE = 4'd5, C_AMO = 4'd6, C_MULDIV = 4'd7, C_SYS = 4'd8,
-        C_FENCE = 4'd9, C_FENCEI = 4'd10, C_VSET = 4'd11, C_VLOAD = 4'd12,
-        C_VSTORE = 4'd13, C_VALU = 4'd14;
+    localparam logic [4:0] C_BRANCH = 5'd1, C_JAL = 5'd2, C_JALR = 5'd3,
+        C_LOAD = 5'd4, C_STORE = 5'd5, C_AMO = 5'd6, C_MULDIV = 5'd7, C_SYS = 5'd8,
+        C_FENCE = 5'd9, C_FENCEI = 5'd10, C_VSET = 5'd11, C_VLOAD = 5'd12,
+        C_VSTORE = 5'd13, C_VALU = 5'd14, C_FP = 5'd16, C_VFP = 5'd17;
     localparam logic [2:0] K_LINE = 3'd0, K_WRITE = 3'd1, K_AMO = 3'd2, K_LR = 3'd3,
         K_SC = 3'd4, K_IOR = 3'd5, K_IOW = 3'd6;
     localparam logic [31:0] NOP = 32'h0000_0013;
@@ -90,13 +93,13 @@ module omnibus_rv64_cpu #(
     logic        x_valid, x_exc, x_wr, x_late, x_flagwe;
     logic [63:0] x_pc, x_a, x_b, x_imm, x_cause;
     logic [31:0] x_inst;
-    logic [3:0]  x_cls;
+    logic [4:0]  x_cls;
     logic [4:0]  x_rs1, x_rs2, x_rd;
 
     logic        m_valid, m_exc, m_wr, m_late, m_flagwe;
     logic [63:0] m_pc, m_a, m_b, m_res, m_cause, m_tval;
     logic [31:0] m_inst;
-    logic [3:0]  m_cls;
+    logic [4:0]  m_cls;
     logic [4:0]  m_rd, m_flags;
 
     logic        w_valid, w_wr;
@@ -134,7 +137,7 @@ module omnibus_rv64_cpu #(
     // ------------------------------------------------------------------ ID
     logic [4:0]  dec_rs1, dec_rs2, dec_rd;
     logic [11:0] dec_csr_unused;
-    logic [3:0]  dec_cls;
+    logic [4:0]  dec_cls;
     logic [63:0] dec_imm;
     logic        dec_u1, dec_u2, dec_wr, dec_late, dec_flag, dec_cust_unused, dec_ill;
     omnibus_decoder u_dec (
@@ -163,7 +166,7 @@ module omnibus_rv64_cpu #(
         if (!rst_n) begin
             x_valid <= 1'b0; x_exc <= 1'b0; x_wr <= 1'b0; x_late <= 1'b0; x_flagwe <= 1'b0;
             x_pc <= 64'd0; x_a <= 64'd0; x_b <= 64'd0; x_imm <= 64'd0; x_cause <= 64'd0;
-            x_inst <= NOP; x_cls <= 4'd0; x_rs1 <= 5'd0; x_rs2 <= 5'd0; x_rd <= 5'd0;
+            x_inst <= NOP; x_cls <= 5'd0; x_rs1 <= 5'd0; x_rs2 <= 5'd0; x_rd <= 5'd0;
         end else if (flush_all || redirect) begin
             x_valid <= 1'b0;
         end else if (x_ready) begin
@@ -235,7 +238,7 @@ module omnibus_rv64_cpu #(
         if (!rst_n) begin
             m_valid <= 1'b0; m_exc <= 1'b0; m_wr <= 1'b0; m_late <= 1'b0; m_flagwe <= 1'b0;
             m_pc <= 64'd0; m_a <= 64'd0; m_b <= 64'd0; m_res <= 64'd0; m_cause <= 64'd0; m_tval <= 64'd0;
-            m_inst <= NOP; m_cls <= 4'd0; m_rd <= 5'd0; m_flags <= 5'd0;
+            m_inst <= NOP; m_cls <= 5'd0; m_rd <= 5'd0; m_flags <= 5'd0;
         end else if (flush_all) begin
             m_valid <= 1'b0;
         end else if (m_ready) begin
@@ -258,6 +261,16 @@ module omnibus_rv64_cpu #(
                 m_exc <= 1'b1; m_cause <= 64'd0; m_tval <= redirect_pc; m_wr <= 1'b0;
             end
         end
+    end
+
+    // ------------------------------------------------------------------ FP registers
+    logic [63:0] fpr [0:31];
+    logic        m_fpmem, fpr_we;              // FLW, FLD, FSW, FSD
+    logic [63:0] fpr_wdata;
+    assign m_fpmem = (m_cls == C_LOAD || m_cls == C_STORE) && (m_inst[2:0] == 3'b111);
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) for (int i = 0; i < 32; i = i + 1) fpr[i] <= 64'd0;
+        else if (fpr_we) fpr[m_inst[11:7]] <= fpr_wdata;
     end
 
     // ------------------------------------------------------------------ MEM: address path
@@ -312,7 +325,7 @@ module omnibus_rv64_cpu #(
             2'd2:    size_mask = 8'h0F;
             default: size_mask = 8'hFF;
         endcase
-        st_wide  = {64'd0, m_b} << {ea[2:0], 3'd0};
+        st_wide  = {64'd0, m_fpmem ? fpr[m_inst[24:20]] : m_b} << {ea[2:0], 3'd0};
         st_strb  = {8'd0, size_mask} << ea[2:0];
         sb_wdata = half ? st_wide[127:64] : st_wide[63:0];
         sb_wstrb = half ? st_strb[15:8]   : st_strb[7:0];
@@ -418,12 +431,132 @@ module omnibus_rv64_cpu #(
         end
         v_last = ({3'd0, beat, 5'd0} + 10'd32) >= ({5'd0, ea[4:0]} + {3'd0, vbytes});
     end
+    // vfmv.s.f, vfmv.v.f and vfmerge take an FP register; a single that is not NaN-boxed reads as NaN
+    logic         is_opfvf;
+    logic [63:0]  v_scalar_in, f_rs1, f_rs2, f_rs3;
+    assign f_rs1       = fpr[m_inst[19:15]];
+    assign f_rs2       = fpr[m_inst[24:20]];
+    assign f_rs3       = fpr[m_inst[31:27]];
+    assign is_opfvf    = (m_inst[6:0] == 7'b1010111) && (f3 == 3'b101);
+    assign v_scalar_in = !is_opfvf ? m_a : (vsew == 2'd2 && f_rs1[63:32] != 32'hFFFF_FFFF) ? 64'h7FC0_0000 : f_rs1;
+
+    logic [511:0] vs1_data, vs2_data, vfp_wdata, vfp_wmask;
+    logic         vfp_we;
     omnibus_vector_unit u_vec (
-        .clk(clk), .rst_n(rst_n), .alu_we(v_alu_we), .inst(m_inst), .rs1v(m_a), .sew(vsew), .vl(vl),
+        .clk(clk), .rst_n(rst_n), .alu_we(v_alu_we), .inst(m_inst), .rs1v(v_scalar_in), .sew(vsew), .vl(vl),
         .scalar_out(v_scalar), .ld_we(v_ld_we), .ld_strb(v_strb), .ld_data(v_ldata), .st_data(v_sdata),
+        .vs1_data(vs1_data), .vs2_data(vs2_data), .fp_we(vfp_we), .fp_wdata(vfp_wdata), .fp_wmask(vfp_wmask),
         .guest_isa(guest_isa), .guest_vreg_idx(guest_vreg_idx), .guest_vreg_we(guest_vreg_we),
         .guest_vreg_wdata(guest_vreg_wdata), .guest_vreg_rdata(guest_vreg_rdata)
     );
+
+    // ------------------------------------------------------------------ floating point
+    logic [2:0]  frm;
+    logic [4:0]  fflags, fpu_flags;
+    logic        fpu_start, fpu_done, fp_uses_rm, fp_rm_bad;
+    logic [2:0]  fp_rm;
+    logic [31:0] fpu_op;
+    logic [63:0] fpu_a, fpu_b, fpu_c, fpu_x, fpu_res;
+    logic [3:0]  ve;                                     // vector element being computed
+    logic [63:0] e_s2, e_s1, e_d;
+    logic        v_dbl, v_cmp, v_cmp_not, ve_last;
+    logic [5:0]  vf6;
+    assign vf6     = m_inst[31:26];
+    assign v_dbl   = (vsew == 2'd3);
+    assign ve_last = ({3'd0, ve} + 7'd1 == vl);
+    assign v_cmp   = (vf6[5:3] == 3'b011);
+    assign v_cmp_not = (vf6 == 6'b011100);               // vmfne = not vmfeq
+
+    always_comb begin
+        if (v_dbl) begin
+            e_s2 = vs2_data[{ve[2:0], 6'd0} +: 64];
+            e_s1 = vs1_data[{ve[2:0], 6'd0} +: 64];
+            e_d  = v_sdata[{ve[2:0], 6'd0} +: 64];
+        end else begin
+            e_s2 = {32'hFFFF_FFFF, vs2_data[{ve, 5'd0} +: 32]};
+            e_s1 = {32'hFFFF_FFFF, vs1_data[{ve, 5'd0} +: 32]};
+            e_d  = {32'hFFFF_FFFF, v_sdata[{ve, 5'd0} +: 32]};
+        end
+        if (f3[2]) e_s1 = f_rs1;
+    end
+
+    // Operands and, for vectors, the equivalent scalar instruction. Quiet when no FP is in MEM.
+    always_comb begin
+        fpu_op = 32'd0; fpu_a = 64'd0; fpu_b = 64'd0; fpu_c = 64'd0; fpu_x = 64'd0;
+        if (m_valid && m_cls == C_FP) begin
+            fpu_op = m_inst; fpu_a = f_rs1; fpu_b = f_rs2; fpu_c = f_rs3; fpu_x = m_a;
+        end else if (m_valid && m_cls == C_VFP) begin
+            fpu_op = {5'b00000, 1'b0, v_dbl, 5'd0, 5'd0, 3'b000, 5'd0, 7'b1010011};
+            fpu_a = e_s2; fpu_b = e_s1; fpu_x = v_dbl ? e_s2 : {32'd0, e_s2[31:0]};
+            case (vf6)
+                6'b000010: fpu_op[31:27] = 5'b00001;
+                6'b100111: begin fpu_op[31:27] = 5'b00001; fpu_a = e_s1; fpu_b = e_s2; end           // vfrsub
+                6'b100100: fpu_op[31:27] = 5'b00010;
+                6'b100000: fpu_op[31:27] = 5'b00011;
+                6'b100001: begin fpu_op[31:27] = 5'b00011; fpu_a = e_s1; fpu_b = e_s2; end           // vfrdiv
+                6'b000100: fpu_op[31:27] = 5'b00101;
+                6'b000110: begin fpu_op[31:27] = 5'b00101; fpu_op[14:12] = 3'b001; end
+                6'b001000, 6'b001001, 6'b001010: begin fpu_op[31:27] = 5'b00100; fpu_op[14:12] = {1'b0, vf6[1:0]}; end
+                6'b011000, 6'b011100: begin fpu_op[31:27] = 5'b10100; fpu_op[14:12] = 3'b010; end    // eq, ne
+                6'b011001: fpu_op[31:27] = 5'b10100;                                                 // le
+                6'b011011: begin fpu_op[31:27] = 5'b10100; fpu_op[14:12] = 3'b001; end               // lt
+                6'b011101: begin fpu_op[31:27] = 5'b10100; fpu_op[14:12] = 3'b001; fpu_a = e_s1; fpu_b = e_s2; end   // gt
+                6'b011111: begin fpu_op[31:27] = 5'b10100; fpu_a = e_s1; fpu_b = e_s2; end           // ge
+                6'b010011: begin fpu_op[31:27] = m_inst[19] ? 5'b11100 : 5'b01011; fpu_op[14:12] = {2'b00, m_inst[19]}; end   // class, sqrt
+                6'b010010: begin                                                                     // vfcvt: vs1 = {rtz, to-float, signed}
+                    fpu_op[31:27] = m_inst[16] ? 5'b11010 : 5'b11000;
+                    if (m_inst[17]) fpu_op[31:27] = 5'b11000;
+                    fpu_op[24:20] = {3'd0, v_dbl, !m_inst[15]};
+                end
+                6'b101000, 6'b101001, 6'b101010, 6'b101011,
+                6'b101100, 6'b101101, 6'b101110, 6'b101111: begin
+                    fpu_a = e_s1;
+                    fpu_b = vf6[2] ? e_s2 : e_d;
+                    fpu_c = vf6[2] ? e_d : e_s2;
+                    case (vf6[1:0])
+                        2'b00:   fpu_op[6:0] = 7'b1000011;       //  ab + c
+                        2'b01:   fpu_op[6:0] = 7'b1001111;       // -ab - c
+                        2'b10:   fpu_op[6:0] = 7'b1000111;       //  ab - c
+                        default: fpu_op[6:0] = 7'b1001011;       // -ab + c
+                    endcase
+                end
+                default: ;
+            endcase
+        end
+        // rounding mode: the instruction's own, or frm
+        fp_rm = frm;
+        if (m_cls == C_FP && f3 != 3'b111) fp_rm = f3;
+        if (m_cls == C_VFP && vf6 == 6'b010010 && m_inst[17]) fp_rm = 3'b001;                         // .rtz
+        fp_uses_rm = (m_cls == C_VFP) || (m_inst[6:4] == 3'b100) ||
+                     !(m_inst[31:27] == 5'b00100 || m_inst[31:27] == 5'b00101 || m_inst[31:27] == 5'b10100 || m_inst[31:28] == 4'b1110 ||
+                       m_inst[31:27] == 5'b11110);
+        fp_rm_bad  = fp_uses_rm && ((fp_rm > 3'b100) || (m_cls == C_VFP && frm > 3'b100));
+    end
+    omnibus_fpu u_fpu (
+        .clk(clk), .rst_n(rst_n), .flush_i(trap), .start_i(fpu_start), .op_i(fpu_op), .rm_i(fp_rm),
+        .a_i(fpu_a), .b_i(fpu_b), .c_i(fpu_c), .x_i(fpu_x), .done_o(fpu_done), .result_o(fpu_res), .flags_o(fpu_flags)
+    );
+
+    // Elements collect here, so a destination that overlaps a source is safe.
+    logic [511:0] vfp_buf;
+    always_comb begin
+        vfp_wdata = vfp_buf;
+        vfp_wmask = '0;
+        if (v_cmp)      vfp_wdata[{5'd0, ve}] = fpu_res[0] ^ v_cmp_not;
+        else if (v_dbl) vfp_wdata[{ve[2:0], 6'd0} +: 64] = fpu_res;
+        else            vfp_wdata[{ve, 5'd0} +: 32] = fpu_res[31:0];
+        for (int k = 0; k < 16; k = k + 1)
+            if (k < vl) begin
+                if (v_cmp)      vfp_wmask[k] = 1'b1;
+                else if (v_dbl) begin if (k < 8) vfp_wmask[(k % 8) * 64 +: 64] = '1; end
+                else            vfp_wmask[k * 32 +: 32] = '1;
+            end
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin ve <= 4'd0; vfp_buf <= '0; end
+        else if (trap || m_ready) ve <= 4'd0;
+        else if (m_cls == C_VFP && fpu_done) begin ve <= ve + 4'd1; vfp_buf <= vfp_wdata; end
+    end
 
     // vset{i}vl{i}
     logic [63:0] vs_avl, vs_type;
@@ -445,7 +578,7 @@ module omnibus_rv64_cpu #(
 
     // ------------------------------------------------------------------ CSRs
     logic        mie_g, mpie;
-    logic [1:0]  ms_vs;
+    logic [1:0]  ms_vs, ms_fs;
     logic [63:0] mie, mip, mtvec, mscratch, mepc, mcause, mtval, mcycle, minstret;
     logic [63:0] csr_rd, csr_wd, csr_src, ext_rd;
     logic [11:0] csr_a;
@@ -456,8 +589,8 @@ module omnibus_rv64_cpu #(
     always_comb begin
         csr_ok = 1'b1;
         case (csr_a)
-            12'h300: csr_rd = {51'd0, 2'b11, ms_vs, 1'b0, mpie, 3'd0, mie_g, 3'd0};
-            12'h301: csr_rd = 64'h8000_0000_0080_1101;            // RV64 I M A X
+            12'h300: csr_rd = {ms_fs == 2'b11 || ms_vs == 2'b11, 48'd0, ms_fs, 2'b11, ms_vs, 1'b0, mpie, 3'd0, mie_g, 3'd0};
+            12'h301: csr_rd = 64'h8000_0000_0080_1129;            // RV64 A D F I M X
             12'h304: csr_rd = mie;
             12'h305: csr_rd = mtvec;
             12'h340: csr_rd = mscratch;
@@ -471,12 +604,16 @@ module omnibus_rv64_cpu #(
             12'hB02, 12'hC02: csr_rd = minstret;
             12'hC01: csr_rd = mtime;
             12'h7C0, 12'h7C1: csr_rd = ext_rd;
+            12'h001: begin csr_rd = {59'd0, fflags}; csr_ok = (ms_fs != 2'b00); end
+            12'h002: begin csr_rd = {61'd0, frm}; csr_ok = (ms_fs != 2'b00); end
+            12'h003: begin csr_rd = {56'd0, frm, fflags}; csr_ok = (ms_fs != 2'b00); end
             12'h008: csr_rd = 64'd0;                              // vstart is always 0
             12'hC20: csr_rd = {57'd0, vl};
             12'hC21: csr_rd = {vill, 55'd0, vma, vta, 1'b0, vsew, 3'd0};
             12'hC22: csr_rd = 64'd64;
             default: begin csr_rd = 64'd0; csr_ok = 1'b0; end
         endcase
+        if ((csr_a == 12'h008 || csr_a[11:2] == 10'h308) && ms_vs == 2'b00) csr_ok = 1'b0;   // vstart, vl, vtype, vlenb
         csr_src = f3[2] ? {59'd0, m_inst[19:15]} : m_a;
         case (f3[1:0])
             2'b01:   csr_wd = csr_src;
@@ -511,7 +648,8 @@ module omnibus_rv64_cpu #(
         if (!m_exc) begin
             case (m_cls)
                 C_LOAD, C_STORE: begin
-                    if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = half ? va_now : ea; end
+                    if (m_fpmem && ms_fs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
+                    else if (watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = half ? va_now : ea; end
                     else if (!is_ram(pa_now)) begin
                         trap_tval = ea;
                         // bit 47 alone set: another die (uncached, like a device)
@@ -531,13 +669,18 @@ module omnibus_rv64_cpu #(
                     end
                 end
                 C_VLOAD, C_VSTORE: begin
-                    if (vill || vbytes_full > 10'd64) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
+                    if (vill || vbytes_full > 10'd64 || ms_vs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
                     else if (vl != 7'd0 && watch_hit) begin exc_now = 1'b1; trap_cause = 64'd24; trap_tval = (beat == 2'd0) ? ea : va_now; end
                     else if (vl != 7'd0 && !is_ram(pa_now)) begin
                         exc_now = 1'b1; trap_cause = (m_cls == C_VSTORE) ? 64'd7 : 64'd5; trap_tval = ea;
                     end
                 end
-                C_VALU: if (vill) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
+                C_VSET: if (ms_vs == 2'b00) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
+                C_FP: if (ms_fs == 2'b00 || fp_rm_bad) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
+                C_VFP: if (vill || !vsew[1] || ms_vs == 2'b00 || ms_fs == 2'b00 || fp_rm_bad) begin
+                    exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst};
+                end
+                C_VALU: if (vill || ms_vs == 2'b00 || (f3[1:0] == 2'b01 && (ms_fs == 2'b00 || !vsew[1]))) begin exc_now = 1'b1; trap_cause = 64'd2; trap_tval = {32'd0, m_inst}; end
                 C_SYS: begin
                     if (is_csr) begin
                         if (!csr_ok || (csr_writes && csr_a[11:10] == 2'b11)) begin
@@ -556,11 +699,15 @@ module omnibus_rv64_cpu #(
             if (irq_pend[11]) trap_cause = 64'h8000_0000_0000_000B;
         end
     end
+    // FP operations whose result goes to an integer register
+    logic m_wr_op;
+    assign m_wr_op = (m_inst[6:0] == 7'b1010011) && (m_inst[31:27] == 5'b10100 || m_inst[31:27] == 5'b11000 || m_inst[31:27] == 5'b11100);
     assign trap = m_valid && !d_pend && (take_irq || exc_now);
 
     always_comb begin
         m_done = 1'b1; d_req = 1'b0; d_kind = K_LINE; sb_push = 1'b0;
         v_alu_we = 1'b0; v_ld_we = 1'b0; late_val = m_res;
+        fpu_start = 1'b0; vfp_we = 1'b0; fpr_we = 1'b0; fpr_wdata = fpu_res;
         if (m_valid && !trap) begin
             case (m_cls)
                 C_LOAD: begin
@@ -572,6 +719,19 @@ module omnibus_rv64_cpu #(
                         d_req  = sb_empty && !d_pend; d_kind = K_IOR;
                         m_done = d_ack;
                     end
+                    fpr_we    = m_fpmem && m_done;
+                    fpr_wdata = f3[0] ? ld_val : {32'hFFFF_FFFF, ld_val[31:0]};
+                end
+                C_FP: begin
+                    fpu_start = 1'b1;
+                    m_done    = fpu_done;
+                    late_val  = fpu_res;
+                    fpr_we    = fpu_done && !m_wr_op;
+                end
+                C_VFP: if (vl != 7'd0) begin
+                    fpu_start = 1'b1;
+                    m_done    = fpu_done && ve_last;
+                    vfp_we    = m_done;
                 end
                 C_STORE: begin
                     if (is_ram(pa_now)) begin
@@ -600,7 +760,9 @@ module omnibus_rv64_cpu #(
                 end
                 C_VALU: begin
                     late_val = v_scalar;
-                    v_alu_we = !(f3 == 3'b010 && m_inst[31:26] == 6'b010000);
+                    v_alu_we = !(!f3[2] && f3[1:0] != 2'b00 && f3[1:0] != 2'b11 && m_inst[31:26] == 6'b010000);
+                    fpr_we    = (f3 == 3'b001);                                            // vfmv.f.s
+                    fpr_wdata = (vsew == 2'd3) ? v_scalar : {32'hFFFF_FFFF, v_scalar[31:0]};
                 end
                 C_SYS: begin
                     late_val = csr_rd;
@@ -639,13 +801,14 @@ module omnibus_rv64_cpu #(
                 half <= 1'b1; ld_lo <= ld_dword; started <= 1'b1;
             end
             if (m_cls == C_STORE && sb_push && crosses && !half) begin half <= 1'b1; started <= 1'b1; end
+            if (m_cls == C_FP || m_cls == C_VFP) started <= 1'b1;
             if (is_vmem && d_ack) begin beat <= beat + 2'd1; started <= 1'b1; end
         end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mie_g <= 1'b0; mpie <= 1'b0; ms_vs <= 2'b00; mie <= 64'd0; mtvec <= 64'd0; mscratch <= 64'd0;
+            mie_g <= 1'b0; mpie <= 1'b0; ms_vs <= 2'b00; ms_fs <= 2'b00; frm <= 3'd0; fflags <= 5'd0; mie <= 64'd0; mtvec <= 64'd0; mscratch <= 64'd0;
             mepc <= 64'd0; mcause <= 64'd0; mtval <= 64'd0; mcycle <= 64'd0; minstret <= 64'd0;
             vl <= 7'd0; vsew <= 2'd0; vill <= 1'b1; vta <= 1'b0; vma <= 1'b0;
         end else begin
@@ -657,7 +820,10 @@ module omnibus_rv64_cpu #(
                 mie_g <= mpie; mpie <= 1'b1;
             end else if (csr_we) begin
                 case (csr_a)
-                    12'h300: begin mie_g <= csr_wd[3]; mpie <= csr_wd[7]; ms_vs <= csr_wd[10:9]; end
+                    12'h300: begin mie_g <= csr_wd[3]; mpie <= csr_wd[7]; ms_vs <= csr_wd[10:9]; ms_fs <= csr_wd[14:13]; end
+                    12'h001: begin fflags <= csr_wd[4:0]; ms_fs <= 2'b11; end
+                    12'h002: begin frm <= csr_wd[2:0]; ms_fs <= 2'b11; end
+                    12'h003: begin {frm, fflags} <= csr_wd[7:0]; ms_fs <= 2'b11; end
                     12'h304: mie      <= csr_wd & 64'h888;
                     12'h305: mtvec    <= {csr_wd[63:2], 1'b0, csr_wd[0]};
                     12'h340: mscratch <= csr_wd;
@@ -669,6 +835,9 @@ module omnibus_rv64_cpu #(
                     default: ;
                 endcase
             end
+            if (fpu_start && fpu_done) begin fflags <= fflags | fpu_flags; ms_fs <= 2'b11; end
+            if (fpr_we) ms_fs <= 2'b11;
+            if (vfp_we || v_alu_we || v_ld_we || (m_valid && m_done && !trap && m_cls == C_VSET)) ms_vs <= 2'b11;
             if (m_valid && m_done && !trap && m_cls == C_VSET) begin
                 vl <= vs_new[6:0]; vill <= vs_bad;
                 vsew <= vs_bad ? 2'd0 : vs_type[4:3]; vta <= !vs_bad && vs_type[6]; vma <= !vs_bad && vs_type[7];

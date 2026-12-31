@@ -5,10 +5,10 @@ The system is two packages of four dies. Each die has its own 32 GB of memory, 2
 ```mermaid
 flowchart LR
     subgraph P1["Package 1 (bcroner/BriansBonerCores)"]
-        AGI["0 BriansAGIOptimizer"]
-        CPU["1 BriansRISCV-256"]
-        ARCH["2 BriansArch<br/>all GPU computing"]
-        SUP["3 BriansSupercompute"]
+        CPU["0 BriansRISCV-256"]
+        AGI["1 BriansAGIOptimizer"]
+        SUP["2 BriansSupercompute"]
+        ARCH["3 BriansArch<br/>all GPU computing"]
     end
     subgraph P2["Package 2 (this repository, rtl/pkg2)"]
         O0["4 BriansOmnibus 0"]
@@ -26,7 +26,7 @@ Inside a package every die has a link to the other three (not drawn).
 | Rule | How it is built |
 |---|---|
 | Only BWGFGPU drives screens | Only the two BWGFGPU dies have screen outputs. No other die has a display port. |
-| General GPU computing goes to BriansArch | Programs send compute jobs to die 2 over the links, as `sw/pkg2/omni0.c` does. This is a software rule: BWGFGPU's shader cores are for drawing, and the hardware does not stop a program from using them otherwise. |
+| General GPU computing goes to BriansArch | Programs send compute jobs to die 3 over the links, as `sw/pkg2/omni0.c` does. This is a software rule: BWGFGPU's shader cores are for drawing, and the hardware does not stop a program from using them otherwise. |
 | The packages talk to each other | One link joins BriansArch and BriansOmnibus 0. Messages from the other dies pass through those two. |
 
 ## Memory
@@ -50,20 +50,28 @@ A program on any die reaches any other with one 64-bit address:
 |---|---|
 | `[47]` | 1 = another die |
 | `[46:44]` | die number, 0-7 |
-| `[43:0]` | the address that die uses itself; memory starts at `0x8000_0000` |
+| `[43:42]` | what in the die: 0 its address map, 1 accelerator registers, 2 doorbell (1 and 2: package 1 dies only) |
+| `[41:0]` | the address that die uses itself; memory starts at `0x8000_0000` |
 
-`DIE(n)` in `sw/pkg2/pkg2.h` gives the window. Useful targets:
+`DIE(n)`, `DIE_REG(n)` and `DIE_BELL(n)` in `sw/pkg2/pkg2.h` give the windows. The die numbers are those of BriansBonerCores'
+links. Useful targets:
 
 | Address in the die | Die | What |
 |---|---|---|
-| `0x8000_0000` | any | memory, 32 GB |
-| `0x2000_0000`, `0x100_0000_0000` | 2 | BriansArch controller and NAND groups (README) |
+| `0x8000_0000` | 0, 1, 4-7 | memory, 32 GB |
+| registers, `0x000` | 1, 2 | the AGI engines (BriansBonerCores `docs/AGI_DIE.md`); BonerCore 3SAT (`docs/INTEGRATION.md`) |
+| memory, `unit × 0x4000`; registers `0x00`-`0x20` | 3 | BriansBonerCores' BriansArch tile: load a unit by block copy, results and flags (`docs/LINKS.md` there) |
+| `0x2000_0000`, `0x100_0000_0000` | 3 | this repository's full BriansArch die instead: controller and NAND groups (README) |
 | `0x4000_0000` | 6, 7 | BWGFGPU registers (docs/PROGRAMMING.md in bcroner/BWGFGPU) |
 
-- Access to another die is one doubleword at a time, uncached. The CPU waits for the answer, so a write is in
-  place before the next one starts.
+- A load or store to another die moves one doubleword, uncached. The CPU waits for the answer, so within package 2 a write
+  is in place before the next one starts. A write into package 1 is answered once it is on its way: later requests to the
+  same die arrive after it, but read something back before telling a different die.
 - BriansOmnibus and BriansArch drop their cached copy of a line when another die writes it, so a core can
   wait on a flag in its own memory at no cost to the links.
+- Each BriansOmnibus die has a copy engine that moves blocks of any length between any two dies' memories while the cores work:
+  `copy()` in `pkg2.h`. Addresses must be 64-byte aligned.
+- Package 1's CPU and AGI dies reach package 2 with their own DMA and a 128 MB window (BriansBonerCores `docs/LINKS.md`).
 - BriansOmnibus lets other dies use its memory only, not its devices.
 - Atomic instructions work in a die's own memory only.
 
@@ -86,6 +94,7 @@ it gets one at a time, which cannot keep up with one pixel per clock.
 | `rtl/pkg2/omnibus_die.sv` | BriansOmnibus SoC with memory and links |
 | `rtl/pkg2/bwgf_die.sv`, `bwgf_stream.sv` | BWGFGPU with memory, links and screen read-ahead |
 | `rtl/pkg2/pkg_port.sv`, `pkg_router.sv` | a die's connection to the others |
+| `rtl/pkg2/pkg_dma.sv` | the copy engine of a BriansOmnibus die |
 | `rtl/pkg2/pkg_link.sv` | one direction of a link, as a fixed delay. Stands in for the PCIe 6.0 or UCIe controller and PHY |
 | `rtl/chip/brians_chip.sv` | the BriansArch die; `LINKED = 1` turns its link ports on |
 
@@ -100,7 +109,7 @@ itself ends in one of those two.
 
 | Folder | From | Changes |
 |---|---|---|
-| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `finish-omnibus`, 6b7ac18 | memory above 2 GB, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
+| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `finish-omnibus`, bf005e9 (with floating point) | memory above 2 GB, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
 | `rtl/bwgf/` | bcroner/BWGFGPU, branch `finish-v1.7`, f88bc9e | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
 
 Both come from the finished branches, not `main`: on `main` the BriansOmnibus core has no load, store or branch
@@ -110,7 +119,8 @@ instructions, and BWGFGPU does not compile.
 
 ```
 make pkg2-lint   # all warnings
-make pkg2        # both packages running together
+make pkg2        # package 2 with this repository's full BriansArch die
+make pkg8        # all eight dies; BONERCORES=path to a clone of bcroner/BriansBonerCores, branch eight-dies
 ```
 
 `make pkg2` simulates all of package 2 and the BriansArch die of package 1 (`tb/two_packages.sv`), with memory
@@ -120,23 +130,37 @@ delays that vary from read to read. The programs in `sw/pkg2`:
 2. wake four cores that are waiting on a cached flag with one write from the other CPU die;
 3. receive a message sent by the BriansArch die's own CPU across the package link;
 4. have BriansArch add two 64-bit numbers on its NAND gates;
-5. use the sum as the background colour of a picture, half drawn by each GPU into one frame, and show it;
-6. have BWGFGPU 1 draw the same picture alone and show it on screen 1.
+5. copy blocks to three other dies and back;
+6. use the sum as the background colour of a picture, half drawn by each GPU into one frame, and show it;
+7. have BWGFGPU 1 draw the same picture alone and show it on screen 1.
 
 The testbench decodes both screen signals. Every pixel must match memory, and the picture drawn by two GPUs must equal
 the one drawn by one.
 
+`make pkg8` joins package 2 to the whole of BriansBonerCores' package 1, each simulated from its own repository, and runs
+different programs on six of the dies at once (`sw/pkg8`):
+
+| Die | Does |
+|---|---|
+| BriansRISCV-256 | runs package 1's own test, reads both BWGFGPUs' registers, copies blocks to BWGFGPU and BriansOmnibus memory and back, and puts its own pixels at the bottom of both screens |
+| BriansAGIOptimizer | network inference and training for the CPU die; answers BriansOmnibus 0 straight into its memory |
+| BriansSupercompute | satisfiable and unsatisfiable searches, for BriansOmnibus 1 and then for the CPU die |
+| BriansArch | NAND programs for BriansOmnibus 0 and then for the CPU die; carries all traffic between the packages |
+| BriansOmnibus 0, 1 | load BriansArch, the AGI die and Supercompute; floating point; draw with both GPUs |
+| BWGFGPU 0, 1 | draw half each of one picture, then BWGFGPU 1 the whole; both screens are decoded and must match memory and each other |
+
+It runs with fast, slow and uneven memory, and with package links of 3, 20 and 60 cycles.
+
 ## Not done yet
 
-- **Package 1's own links are being built separately.** Two branches of bcroner/BriansBonerCores, `finish-package-links` and
-  `package-links-and-gc-core`, each join its four dies, with block transfers and interrupts between dies. Neither
-  is merged, and neither uses this package's messages, so the two packages still have to be fitted
-  together. In the simulation here, requests to dies 0, 1 and 3 read all ones.
-- **Real links.** Bandwidth here is one doubleword per round trip per die. A product needs PCIe or UCIe IP, and block transfers (DMA)
-  between dies.
+- **Real links.** Each link is a delay line. A die of package 2 has one request open at a time, so a block copy moves 64 bytes per
+  round trip, and the package link carries one request each way at a time for all of package 1. A product needs PCIe or UCIe IP, and more
+  requests in flight.
+- **The full BriansArch and Supercompute dies in package 1.** BriansBonerCores builds small stand-ins for both. `make pkg2` covers this
+  repository's full BriansArch die, without the rest of package 1.
 - **3SAT on BriansOmnibus.** Its built-in accelerator can search only problems that fit its registers' own table: the port for
   reading clauses from memory is not connected on these dies. Use BriansSupercompute or the BriansArch die's copy.
-- **Interrupts between dies.** Programs wait on memory or registers.
+- **Interrupts into package 2.** Its programs wait on memory or registers. Package 1's CPU and AGI dies do get interrupts from doorbells.
 - **Linux.** BriansOmnibus has no supervisor mode or page tables, so package 2 runs bare-metal programs. Linux
   runs on the BriansRISCV cores in package 1.
 - **Caches.** BriansOmnibus has 2 KB of instruction and 2 KB of data cache per core. The shared L2 and L3 in its
@@ -144,3 +168,13 @@ the one drawn by one.
 - **Screen format.** BWGFGPU puts out DVI-style TMDS at one pixel per clock, and draws in windows of up to 128 x 128 pixels. A laptop panel needs eDP.
 - **Storage.** Package 1 gives every die a 4 TB drive. None is specified for package 2.
 - **Size and power.** Package 2 has not been synthesised.
+
+## Lessons
+
+| What went wrong or could have | What it taught |
+|---|---|
+| Both packages numbered their dies 0-3, in different orders | Two separately built designs need one shared file of numbers and message formats. `pkg_link_pkg.sv` is now identical in both repositories, and the build compares them. |
+| Package 1 loads BriansArch with whole 64-byte lines; package 2 could only send 8 bytes, so it could not load it at all | Agree on transfer sizes before addresses. The copy engine and line writes were added for this. |
+| BriansOmnibus caches 32-byte lines, and memory moves 64 | A line written from outside must be dropped from the caches twice, once for each half. |
+| A write into package 1 is answered before it lands | Two dies told about it separately can see things in the wrong order. Read back first. |
+| Both repositories use the same module names | Simulating each package as its own model and joining them at the link avoids the clash, and matches how the hardware is split. |

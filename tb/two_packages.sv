@@ -1,7 +1,7 @@
 // Both packages, for simulation: package 2 in full, and package 1's BriansArch
-// die (brians_chip) with its links. Package 1's other three dies belong to
-// bcroner/BriansBonerCores and have no links yet; here requests to them are
-// answered with all ones.
+// die (brians_chip) with its links. Requests to package 1's other three
+// dies are answered with all ones here; tb/tb_eight_dies.cpp has them, with
+// bcroner/BriansBonerCores' own package.
 module two_packages
     import pkg_link_pkg::*;
 #(
@@ -82,13 +82,14 @@ module two_packages
     logic                  eq, ew, el, ea, iq, iw, il, ig;
     logic [63:0]           eaddr, ewd, iaddr, iwd, ird;
     logic [7:0]            ewm, iwm;
-    logic [511:0]          erl, irl;
+    logic [511:0]          erl, irl, iwl;
+    logic [63:0]           ilm;
     pkg_port #(.SELF(DIE_ARCH), .INGRESS_IO(1'b1), .RAM_BYTES(RAM_BYTES)) u_port (
         .clk(clk), .rst_n(rst_n),
         .tx_req_valid(tqv), .tx_req(tq), .rx_req_valid(rqv), .rx_req(rq),
         .tx_rsp_valid(tsv), .tx_rsp(ts), .rx_rsp_valid(rsv), .rx_rsp(rs),
-        .eg_req(eq), .eg_we(ew), .eg_line(el), .eg_addr(eaddr), .eg_wdata(ewd), .eg_wmask(ewm), .eg_ack(ea), .eg_rline(erl),
-        .in_req(iq), .in_we(iw), .in_line(il), .in_addr(iaddr), .in_wdata(iwd), .in_wmask(iwm), .in_gnt(ig),
+        .eg_req(eq), .eg_we(ew), .eg_line(el), .eg_addr(eaddr), .eg_wdata(ewd), .eg_wmask(ewm), .eg_wline('0), .eg_lmask('0), .eg_ack(ea), .eg_rline(erl),
+        .in_req(iq), .in_we(iw), .in_line(il), .in_addr(iaddr), .in_wdata(iwd), .in_wmask(iwm), .in_wline(iwl), .in_lmask(ilm), .in_gnt(ig),
         .in_rdata(ird), .in_rline(irl));
     assign a1_qv = tqv[4];
     assign a1_q  = tq[4];
@@ -130,7 +131,7 @@ module two_packages
         .hbm_rsp_valid(mem_rsp_valid[4]), .hbm_rsp_tag(as_tag), .hbm_rsp_rdata(mem_rsp_rdata[4]),
         .uart_tx_valid(uart_valid[2]), .uart_tx_data(uart_data[2]), .uart_rx_valid(1'b0), .uart_rx_data(8'd0), .uart_rx_ready(a_rxr),
         .exit_valid(exit_valid[2]), .exit_code(a_exit),
-        .lk_req(iq), .lk_we(iw), .lk_line(il), .lk_addr(iaddr), .lk_wdata(iwd), .lk_wmask(iwm), .lk_gnt(ig), .lk_rdata(ird), .lk_rline(irl),
+        .lk_req(iq), .lk_we(iw), .lk_line(il), .lk_addr(iaddr), .lk_wdata(iwd), .lk_wmask(iwm), .lk_wline(iwl), .lk_lmask(ilm), .lk_gnt(ig), .lk_rdata(ird), .lk_rline(irl),
         .eg_req(eq), .eg_we(ew), .eg_line(el), .eg_addr(eaddr), .eg_wdata(ewd), .eg_wmask(ewm), .eg_ack(ea), .eg_rline(erl),
         .core_stall(a_stall), .minstret(a_minst));
     assign exit_code[2] = a_exit[31:0];

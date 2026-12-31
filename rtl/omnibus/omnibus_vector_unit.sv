@@ -1,5 +1,6 @@
-// 32 x 512-bit vector register file and the integer RVV subset the binary translator emits
+// 32 x 512-bit vector register file and the RVV subset the binary translator emits
 // (LMUL = 1, unmasked, SEW 8/16/32/64, inactive and tail elements left undisturbed).
+// Floating-point element operations are computed outside, in the hart's FPU, and written through fp_*.
 // The guest port maps x86 YMM / ARM Q registers onto the file through omnibus_vector_bridge.
 module omnibus_vector_unit (
     input  logic         clk,
@@ -19,6 +20,13 @@ module omnibus_vector_unit (
     input  logic [511:0] ld_data,
     output logic [511:0] st_data,        // register named by inst[11:7]
 
+    // floating point: operands out, finished register in
+    output logic [511:0] vs1_data,
+    output logic [511:0] vs2_data,
+    input  logic         fp_we,
+    input  logic [511:0] fp_wdata,
+    input  logic [511:0] fp_wmask,
+
     // guest register window
     input  logic [1:0]   guest_isa,
     input  logic [4:0]   guest_vreg_idx,
@@ -36,13 +44,17 @@ module omnibus_vector_unit (
     assign vs1     = vrf[inst[19:15]];
     assign vd      = vrf[inst[11:7]];
     assign st_data = vd;
+    assign vs1_data = vs1;
+    assign vs2_data = vs2;
 
     logic [63:0] simm, sc;
     logic        is_vv, is_mv_s_x, is_red, is_mask, is_mul, is_merge, is_ext;
     assign simm      = {{59{inst[19]}}, inst[19:15]};
-    assign sc        = (f3 == 3'b011) ? simm : rs1v;
+    logic        is_shift;                                  // shift amounts are unsigned immediates
+    assign is_shift  = (f6 == 6'b100101) || (f6 == 6'b101000) || (f6 == 6'b101001);
+    assign sc        = (f3 != 3'b011) ? rs1v : is_shift ? {59'd0, inst[19:15]} : simm;
     assign is_vv     = (f3 == 3'b000) || (f3 == 3'b010);
-    assign is_mv_s_x = (f3 == 3'b110) && (f6 == 6'b010000);
+    assign is_mv_s_x = (f3[2] && f3[1:0] != 2'b00) && (f6 == 6'b010000);     // vmv.s.x, vfmv.s.f
     assign is_red    = (f3 == 3'b010) && (f6 == 6'b000000);
     assign is_mul    = (f3[1:0] == 2'b10) && (f6 == 6'b100101);
     assign is_mask   = (f3[1:0] != 2'b10) && (f6[5:3] == 3'b011);
@@ -175,7 +187,10 @@ module omnibus_vector_unit (
         endcase
         wmask = '0;
         wdata = res[sew];
-        if (ld_we) begin
+        if (fp_we) begin
+            wdata = fp_wdata;
+            wmask = fp_wmask;
+        end else if (ld_we) begin
             wdata = ld_data;
             for (int k = 0; k < 64; k = k + 1) wmask[k*8 +: 8] = {8{ld_strb[k]}};
         end else if (is_mask) begin
@@ -201,7 +216,7 @@ module omnibus_vector_unit (
     );
 
     always_ff @(posedge clk) begin
-        if (alu_we || ld_we) vrf[inst[11:7]] <= (vd & ~wmask) | (wdata & wmask);
+        if (alu_we || ld_we || fp_we) vrf[inst[11:7]] <= (vd & ~wmask) | (wdata & wmask);
         else if (g_we) begin
             for (int k = 0; k < 64; k = k + 1)
                 if (g_strb[k]) vrf[g_addr][k*8 +: 8] <= g_wdata[k*8 +: 8];

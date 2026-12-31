@@ -8,6 +8,8 @@
 // Other dies can read and write this die's memory but not its devices. Their
 // writes take turns with the cores' own memory accesses and drop the line from
 // all four cores' caches before the cores go on, so memory here stays coherent.
+//
+// A copy engine (pkg_dma.sv) moves blocks between any two dies' memories.
 module omnibus_die
     import pkg_link_pkg::*;
 #(
@@ -72,25 +74,70 @@ module omnibus_die
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---------------- links ----------------
-    logic         in_req, in_we, in_line, in_gnt;
-    logic [63:0]  in_addr, in_wdata;
+    logic         pt_req, pt_we, pt_line, pt_gnt;                     // from the other dies
+    logic [63:0]  pt_addr, pt_wdata, pt_lmask;
+    logic [7:0]   pt_wmask;
+    logic [511:0] pt_wline;
+    logic         in_req, in_we, in_line, in_gnt;                     // the same, or this die's copy engine
+    logic [63:0]  in_addr, in_wdata, in_lmask;
     logic [7:0]   in_wmask;
+    logic [511:0] in_wline;
     logic [M-1:0]        m_req, m_we, m_line, m_gnt;
     logic [M-1:0][63:0]  m_addr, m_wdata, m_rdata, m_lmask;
     logic [M-1:0][7:0]   m_wmask;
     logic [M-1:0][511:0] m_rline, m_wline;
+    logic         d_req, d_global, d_we, d_ack;                       // copy engine
+    logic [63:0]  d_addr, d_lmask, r_rdata;
+    logic [511:0] d_wline, eg_rline;
+    logic         eg_busy, eg_dma, eg_ack, in_busy, in_own, in_dma;
     // a doubleword write; the link protocol returns at least the doubleword on a read
     pkg_port #(.SELF(SELF), .INGRESS_IO(1'b0), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_port (
         .clk(clk), .rst_n(rn),
         .tx_req_valid(tx_req_valid), .tx_req(tx_req), .rx_req_valid(rx_req_valid), .rx_req(rx_req),
         .tx_rsp_valid(tx_rsp_valid), .tx_rsp(tx_rsp), .rx_rsp_valid(rx_rsp_valid), .rx_rsp(rx_rsp),
-        .eg_req(x_req), .eg_we(x_we), .eg_line(1'b0), .eg_addr({x_addr[63:3], 3'd0}), .eg_wdata(x_wdata), .eg_wmask(x_wstrb),
-        .eg_ack(x_ack), .eg_rline(x_rline),
-        .in_req(in_req), .in_we(in_we), .in_line(in_line), .in_addr(in_addr), .in_wdata(in_wdata), .in_wmask(in_wmask),
-        .in_gnt(in_gnt), .in_rdata(m_rdata[1]), .in_rline(m_rline[1]));
+        .eg_req(eg_busy), .eg_we(eg_dma ? d_we : x_we), .eg_line(eg_dma), .eg_addr(eg_dma ? d_addr : {x_addr[63:3], 3'd0}),
+        .eg_wdata(x_wdata), .eg_wmask(x_wstrb), .eg_wline(d_wline), .eg_lmask(d_lmask), .eg_ack(eg_ack), .eg_rline(eg_rline),
+        .in_req(pt_req), .in_we(pt_we), .in_line(pt_line), .in_addr(pt_addr), .in_wdata(pt_wdata), .in_wmask(pt_wmask),
+        .in_wline(pt_wline), .in_lmask(pt_lmask), .in_gnt(pt_gnt), .in_rdata(m_rdata[1]), .in_rline(m_rline[1]));
+
+    // ---------------- copy engine; it shares the links with the cores, and the memory with the other dies ----------------
+    wire          x_dma  = x_addr[46:44] == SELF && x_addr[43:42] == SPACE_REG;       // its registers
+    wire          x_out  = x_req && !x_dma;
+    wire          d_out  = d_req && d_global;
+    wire          d_here = d_req && !d_global;
+    pkg_dma #(.RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_dma (
+        .clk(clk), .rst_n(rn), .r_req(x_req && x_dma), .r_we(x_we), .r_addr(x_addr[4:3]), .r_wdata(x_wdata), .r_rdata(r_rdata),
+        .d_req(d_req), .d_global(d_global), .d_we(d_we), .d_addr(d_addr), .d_wline(d_wline), .d_lmask(d_lmask), .d_ack(d_ack),
+        .d_rline(d_global ? eg_rline : m_rline[1]));
+    assign x_ack   = x_dma ? x_req : (eg_ack && !eg_dma);
+    assign x_rline = x_dma ? {448'd0, r_rdata} : eg_rline;
+    assign d_ack   = d_global ? (eg_ack && eg_dma) : (in_gnt && in_dma);
+    assign pt_gnt  = in_gnt && !in_dma;
+    always_ff @(posedge clk or negedge rn)
+        if (!rn) begin
+            eg_busy <= 1'b0; eg_dma <= 1'b0; in_busy <= 1'b0; in_own <= 1'b0;
+        end else begin
+            if (eg_busy) begin
+                if (eg_ack) eg_busy <= 1'b0;
+            end else if (x_out || d_out) begin
+                eg_busy <= 1'b1;
+                eg_dma  <= d_out && (!x_out || !eg_dma);                // take turns
+            end
+            in_busy <= in_req && !in_gnt;
+            in_own  <= in_dma;
+        end
+    assign in_dma   = in_busy ? in_own : (d_here && (!pt_req || !in_own));
+    assign in_req   = in_dma ? d_here : pt_req;
+    assign in_we    = in_dma ? d_we   : pt_we;
+    assign in_line  = in_dma || pt_line;
+    assign in_addr  = in_dma ? d_addr  : pt_addr;
+    assign in_wdata = pt_wdata;
+    assign in_wmask = pt_wmask;
+    assign in_wline = in_dma ? d_wline : pt_wline;
+    assign in_lmask = in_dma ? d_lmask : pt_lmask;
 
     // ---------------- one RAM access at a time for the cores and incoming writes ----------------
-    typedef enum logic [1:0] {FREE, CORE, INWR, INVAL} own_t;
+    typedef enum logic [2:0] {FREE, CORE, INWR, INVAL, INVAL2} own_t;
     own_t own;
     always_ff @(posedge clk or negedge rn)
         if (!rn) own <= FREE;
@@ -99,10 +146,16 @@ module omnibus_die
                 FREE:  if (in_req && in_we) own <= INWR; else if (c_req) own <= CORE;
                 CORE:  if (m_gnt[0]) own <= FREE;
                 INWR:  if (m_gnt[0]) own <= INVAL;
-                INVAL: own <= FREE;
+                INVAL: own <= inval_line ? INVAL2 : FREE;             // the cores' lines are 32 bytes
+                default: own <= FREE;
             endcase
-    always_ff @(posedge clk) if (own == INWR) inval_addr <= {in_addr[63:5], 5'd0};
-    assign inval   = own == INVAL;
+    logic inval_line;
+    always_ff @(posedge clk)
+        if (own == INWR) begin
+            inval_addr <= {in_addr[63:6], in_addr[5] && !in_line, 5'd0};
+            inval_line <= in_line;
+        end else if (own == INVAL) inval_addr[5] <= 1'b1;
+    assign inval   = own == INVAL || own == INVAL2;
     assign c_ack   = own == CORE && m_gnt[0];
     assign c_rdata = c_addr[5] ? m_rline[0][511:256] : m_rline[0][255:0];
     assign in_gnt  = in_we ? (own == INWR && m_gnt[0]) : m_gnt[1];
@@ -118,8 +171,10 @@ module omnibus_die
         if (own == INWR) begin
             m_req[0]   = 1'b1;
             m_we[0]    = 1'b1;
-            m_line[0]  = 1'b0;
+            m_line[0]  = in_line;
             m_addr[0]  = {in_addr[63:3], 3'd0};
+            m_wline[0] = in_wline;
+            m_lmask[0] = in_lmask;
             m_wdata[0] = in_wdata;
             m_wmask[0] = in_wmask;
         end else begin

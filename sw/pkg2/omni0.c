@@ -47,6 +47,19 @@ static uint64_t arch_add(void) {
     return sum;
 }
 
+// Blocks to and from another die's memory, whose own copy a core here has cached
+static void blocks(int die, uint32_t bytes) {
+    static uint64_t a[96] __attribute__((aligned(64))), b[96] __attribute__((aligned(64)));
+    static uint64_t x = 99;
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < 96; ++i) { a[i] = x = x * 6364136223846793005ull + 1442695040888963407ull; b[i] = ~0ull; }
+        CHECK(!copy(DIE(die) + 0x98000000ull, (uint64_t)a, bytes), 30);
+        CHECK(REG64(DIE(die) + 0x98000000ull + 8) == a[1], 31);
+        CHECK(!copy((uint64_t)b, DIE(die) + 0x98000000ull, bytes), 32);
+        for (uint32_t i = 0; i < 96; ++i) CHECK(b[i] == (8 * i < bytes ? a[i] : ~0ull), 33);
+    }
+}
+
 int main(int core) {
     // every core reads the flag into its cache and keeps reading it there
     if (core != 0) {
@@ -70,6 +83,12 @@ int main(int core) {
     while (REG64(MB_ARCH_HELLO) != ARCH_HELLO_VALUE) {}
     CHECK(REG64(MB_ARCH_GFXID) == GFX_ID_VALUE, 3);
     puts_("omni0: message from package 1 received\n");
+
+    blocks(D_ARCH, 640);
+    blocks(D_OMNI1, 456);
+    blocks(D_GFX1, 72);
+    CHECK(copy(DIE(D_ARCH) + 0x98000004ull, 0x98000000ull, 64) == 1 && copy(0x1000, 0x98000000ull, 64) == 1, 34);
+    puts_("omni0: blocks copied to three dies and back\n");
 
     const uint64_t sum = arch_add();
     puts_("omni0: BriansArch computed "); puthex(sum); puts_("\n");

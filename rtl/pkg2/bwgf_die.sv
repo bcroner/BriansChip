@@ -116,6 +116,10 @@ module bwgf_die
     logic                in_req, in_we, in_line;
     logic [63:0]         in_addr, in_wdata;
     logic [7:0]          in_wmask;
+    logic [511:0]        in_wline;
+    logic [63:0]         in_lmask;
+    logic [M-1:0][511:0] m_wline;
+    logic [M-1:0][63:0]  m_lmask;
     logic [N-1:0]        g_want;
     logic                eg_busy, eg_ack, eg_any;
     logic [TW-1:0]       eg_sel, eg_pick;
@@ -147,6 +151,10 @@ module bwgf_die
         m_addr[N]  = in_addr;
         m_wdata[N] = in_wdata;
         m_wmask[N] = in_wmask;
+        m_wline    = '0;                              // only other dies write whole lines
+        m_lmask    = '0;
+        m_wline[N] = in_wline;
+        m_lmask[N] = in_lmask;
     end
     always_ff @(posedge clk or negedge rn)
         if (!rn) begin
@@ -164,9 +172,9 @@ module bwgf_die
         .tx_req_valid(tx_req_valid), .tx_req(tx_req), .rx_req_valid(rx_req_valid), .rx_req(rx_req),
         .tx_rsp_valid(tx_rsp_valid), .tx_rsp(tx_rsp), .rx_rsp_valid(rx_rsp_valid), .rx_rsp(rx_rsp),
         .eg_req(eg_busy), .eg_we(r_we[eg_sel]), .eg_line(r_line[eg_sel]), .eg_addr(r_addr[eg_sel]),
-        .eg_wdata(r_wdata[eg_sel]), .eg_wmask(r_wmask[eg_sel]), .eg_ack(eg_ack), .eg_rline(eg_rline),
+        .eg_wdata(r_wdata[eg_sel]), .eg_wmask(r_wmask[eg_sel]), .eg_wline('0), .eg_lmask('0), .eg_ack(eg_ack), .eg_rline(eg_rline),
         .in_req(in_req), .in_we(in_we), .in_line(in_line), .in_addr(in_addr), .in_wdata(in_wdata),
-        .in_wmask(in_wmask), .in_gnt(m_gnt[N]), .in_rdata(m_rdata[N]), .in_rline(m_rline[N]));
+        .in_wmask(in_wmask), .in_wline(in_wline), .in_lmask(in_lmask), .in_gnt(m_gnt[N]), .in_rdata(m_rdata[N]), .in_rline(m_rline[N]));
 
     logic         io_req, io_we, io_line, io_ack, inval_v;
     logic [63:0]  io_addr, io_wdata, inval_a;
@@ -174,7 +182,7 @@ module bwgf_die
     chip_fabric #(.M(M), .NCH(NCH), .CAW(CAW), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES)) u_fabric (
         .clk(clk), .rst_n(rn),
         .m_req(m_req), .m_we(m_we), .m_line(m_line), .m_addr(m_addr), .m_wdata(m_wdata), .m_wmask(m_wmask),
-        .m_wline('0), .m_lmask('0), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
+        .m_wline(m_wline), .m_lmask(m_lmask), .m_gnt(m_gnt), .m_rdata(m_rdata), .m_rline(m_rline),
         .inval_valid(inval_v), .inval_addr(inval_a),
         .hbm_req_valid(mem_req_valid), .hbm_req_ready(mem_req_ready), .hbm_req_we(mem_req_we), .hbm_req_addr(mem_req_addr),
         .hbm_req_wdata(mem_req_wdata), .hbm_req_wmask(mem_req_wmask), .hbm_req_tag(mem_req_tag),

@@ -3,11 +3,30 @@
 #include <stdint.h>
 
 // ---- other dies: add DIE(d) to a local address
-enum { D_AGI, D_CPU, D_ARCH, D_SUPER, D_OMNI0, D_OMNI1, D_GFX0, D_GFX1 };
+enum { D_CPU, D_AGI, D_SUPER, D_ARCH, D_OMNI0, D_OMNI1, D_GFX0, D_GFX1 };
 #define DIE(d)      ((1ull << 47) | ((uint64_t)(d) << 44))
+// package 1, bcroner/BriansBonerCores: a die's accelerator registers, and its doorbell
+#define DIE_REG(d)  (DIE(d) | 1ull << 42)
+#define DIE_BELL(d) (DIE(d) | 2ull << 42)
 #define REG32(a)    (*(volatile uint32_t*)(uintptr_t)(a))
 #define REG64(a)    (*(volatile uint64_t*)(uintptr_t)(a))
 #define BARRIER()   __asm__ volatile("fence rw, rw" ::: "memory")
+
+// ---- this BriansOmnibus die's copy engine (rtl/pkg2/pkg_dma.sv); one user at a time
+static inline uint64_t hart(void) { uint64_t h; __asm__ volatile("csrr %0, mhartid" : "=r"(h)); return h; }
+#define COPY(off)   REG64(DIE_REG(D_OMNI0 + (hart() >> 2)) + (off))
+static inline void copy_start(uint64_t dst, uint64_t src, uint32_t bytes) {
+    BARRIER();
+    COPY(0x00) = src; COPY(0x08) = dst; COPY(0x10) = bytes; COPY(0x18) = 1;
+}
+// 0, or 1 if the engine refused
+static inline int copy_wait(void) {
+    uint64_t s;
+    while (!((s = COPY(0x18)) & 2)) {}
+    BARRIER();
+    return (int)(s >> 2) & 1;
+}
+static inline int copy(uint64_t dst, uint64_t src, uint32_t bytes) { copy_start(dst, src, bytes); return copy_wait(); }
 
 // ---- BWGFGPU registers and commands (docs/PROGRAMMING.md in bcroner/BWGFGPU)
 #define GFX(d, off) REG32(DIE(d) + 0x40000000ull + (off))

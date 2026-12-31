@@ -34,6 +34,8 @@ module pkg_port
     input  logic [63:0]            eg_addr,
     input  logic [63:0]            eg_wdata,
     input  logic [7:0]             eg_wmask,
+    input  logic [511:0]           eg_wline,        // line writes
+    input  logic [63:0]            eg_lmask,
     output logic                   eg_ack,
     output logic [511:0]           eg_rline,
     // incoming, as a fabric master
@@ -43,6 +45,8 @@ module pkg_port
     output logic [63:0]            in_addr,
     output logic [63:0]            in_wdata,
     output logic [7:0]             in_wmask,
+    output logic [511:0]           in_wline,
+    output logic [63:0]            in_lmask,
     input  logic                   in_gnt,
     input  logic [63:0]            in_rdata,
     input  logic [511:0]           in_rline
@@ -56,8 +60,8 @@ module pkg_port
         eq.we    = eg_we;
         eq.line  = eg_line;
         eq.addr  = eg_addr[43:0];
-        eq.wdata = eg_wdata;
-        eq.wmask = eg_wmask;
+        eq.wdata = eg_line ? eg_wline : {448'd0, eg_wdata};
+        eq.wmask = eg_line ? eg_lmask : {56'd0, eg_wmask};
         eq.src   = SELF;
         eq.dst   = eg_addr[46:44];
     end
@@ -84,8 +88,10 @@ module pkg_port
     assign in_we    = q.we;
     assign in_line  = q.line;
     assign in_addr  = q_addr;
-    assign in_wdata = q.wdata;
-    assign in_wmask = q.wmask;
+    assign in_wdata = q.wdata[63:0];
+    assign in_wmask = q.wmask[7:0];
+    assign in_wline = q.wdata;
+    assign in_lmask = q.wmask;
     assign q_pop    = q_deny || (in_req && in_gnt);
     rsp_t ar;
     always_comb begin
