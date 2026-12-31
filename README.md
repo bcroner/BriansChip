@@ -68,8 +68,12 @@ cores read the CLINT's `mtime` as their `time` CSR. The CPU passes the
 official riscv-tests with HBM latencies from 1 to 300 cycles.
 
 The core is kept in step with [BriansRISCV](https://github.com/bcroner/BriansRISCV),
-which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a verbatim
-copy of its core files, plus this chip's own L1I, L1D, tile and cluster.
+which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a
+copy of its core files but for one change, plus this chip's own L1I, L1D, tile
+and cluster. The change is in `rob_640.sv`: an interrupt waits while the oldest
+instruction's memory access is in flight. BriansRISCV's memory answers in the
+same cycle, so it never needed this; here an interrupted atomic was performed
+twice.
 
 **Fabric.** The CPU port and every DMA lane is a master with one transaction
 in flight, so 65 masters keep up to 65 requests in flight. HBM writes are
@@ -182,7 +186,7 @@ Needs Verilator 5 (5.020, Ubuntu's, or newer), a RISC-V compiler (Ubuntu:
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, boner_selftest, boner_stress, gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), irq_atomic (atomics and a ticket lock under timer interrupts), boner_demo, boner_selftest, boner_stress, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
@@ -194,19 +198,25 @@ job table `sw/gpu_demo.c` reads at `0x9000_0000`.
 
 **Linux.** The chip has the same memory map as BriansRISCV's cluster (CLINT,
 PLIC, 16550 UART, RAM at `0x8000_0000`), so the OpenSBI + Linux image that
-BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here unchanged. So far
-it has been run to early kernel init: OpenSBI comes up on all four harts and
-the kernel sets up memory, the SBI console, the timer and the scheduler
-(about 0.09 s of kernel time). A full boot
-has not been simulated yet: with an 8 KB L1D, no L2 and 100-cycle HBM, it
-needs several hundred million cycles, which is hours at this simulator's
-25,000 cycles per second. The command:
+BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here. A copy, with the
+clock declared as 100 MHz, is in `sw/linux/`. One command boots it to a BusyBox shell, types a few
+commands and checks that the shell counts 4 processors:
 
 ```
-obj_dir/Vbrians_chip +bin=fw_payload.bin@0x80000000 +maxcycles=2000000000 +stall=0 +verbose \
-    '+input_after= # ' '+input=cat /proc/interrupts\n' +exit_on=TEXT
+make linux                    # start, or go on from the last checkpoint
+sw/linux/boot.sh --status     # how far it is, from another terminal
 ```
 
+It takes hours: BriansRISCV needs 65 million cycles with ideal memory, and with
+an 8 KB L1D, no L2 and 100-cycle HBM this chip needs several times that, at
+about 29,000 cycles per second on an Apple M5. Every 20 million cycles the whole
+machine is saved to `linux-run/`; Ctrl-C saves too, and the same command goes
+on from there, cycle for cycle. So far it has been run until Linux has all four harts up; a
+full boot has not been completed yet.
+
+`make linux` uses its own simulator (`make boot-sim`: the same chip with 4 units
+per GPU group). In it `+save=FILE [+save_every=N]` and `+restore=FILE` work with
+any program; the options are listed in `tb/tb_chip.cpp`.
 `+bin` loads a raw image, `+input` types into the UART once `+input_after`
 has appeared, `+exit_on` ends the run when the console prints TEXT, and
 `+stall=0` turns off the no-progress check (an idle kernel waits in WFI).
@@ -217,7 +227,7 @@ Results (`+hbmlat=100`):
 |---|---|
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
-| hello and smp_demo on 4 harts; irq_test | pass |
+| hello and smp_demo on 4 harts; irq_test; irq_atomic | pass |
 | boner_demo: 2-SAT edge DMA, 4 cores loaded and run from the CPU, HBM clause stream propagation and contradiction, CDCL SAT and UNSAT | pass |
 | boner_selftest; boner_stress (`+hbmlat=` 1, 7, 100, 300) | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
