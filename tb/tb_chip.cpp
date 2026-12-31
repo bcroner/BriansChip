@@ -330,7 +330,7 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
                          (unsigned long long)cycle, (unsigned long long)last_minstret, s > 0 ? double(cycle - c0) / s : 0.0);
         }
 #endif
-        if (g_stop) { r.why = "stopped"; r.stopped = true; r.cycles = cycle; return r; }
+        if (g_stop) { r.why = o.save.empty() ? "stopped" : "stopped; +restore goes on from here"; r.stopped = true; r.cycles = cycle; return r; }
         // answers due this cycle (one per channel)
         top->hbm_rsp_valid = 0;
         for (int c = 0; c < TB_NCH; ++c) {
@@ -443,7 +443,7 @@ int main(int argc, char** argv) {
         const Result r = run(re, bins.empty() ? std::vector<std::string>{} : bins, o);
         const std::string e = !re.empty() ? re[0] : !bins.empty() ? bins[0] : o.restore;
         std::string name = e.substr(e.find_last_of('/') + 1);
-        std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : "FAIL", (unsigned long long)r.cycles,
+        std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : r.stopped ? "SAVED" : "FAIL", (unsigned long long)r.cycles,
                     r.why.empty() ? "" : "  ", r.why.c_str());
         if (!verbose && !r.uart.empty() && (gpu || !r.pass)) std::printf("%s", r.uart.c_str());
         if (r.stopped) return 3;
