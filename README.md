@@ -10,7 +10,8 @@ with HBM.
 | GPU | 256 BriansArch groups x 256 hierarchical units x 256 NAND gates = **16.8 million NAND gates**, 12 exports per cluster; each group has its own clock gate and reset |
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
 | memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
-| devices | boot ROM, CLINT timer, UART, test status |
+| 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions, a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware CDCL engine (decision stack, backjumping, UNSAT detection) |
+| devices | boot ROM, CLINT timer, PLIC, 16550 UART, test status |
 | size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
 
 Everything in `rtl/` is synthesizable SystemVerilog. The HBM controller and
@@ -93,6 +94,7 @@ and copies results back. Each group's `done` raises an interrupt.
 | `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU |
 | `0x1000_0000` | UART: 16550A, byte registers at offsets 0-7 |
 | `0x2000_0000` | GPU controller registers (below) |
+| `0x3000_2000` | BriansBonerCores 3SAT accelerator, 32-bit registers (below) |
 | `0x8000_0000` | HBM, 64 GB (cacheable) |
 | `0x100_0000_0000` | GPU group windows, 1 GB per group |
 
@@ -111,6 +113,25 @@ GPU controller (`rtl/chip/gpu_ctrl.sv`, C names in `sw/brc.h`):
 | `0x1000 + 0x40c` | DMA channel c: SRC, DST, COUNT, GROUP, PID, RD_ADDR, RUN, STRIDE |
 | `0x1800 + 8c` | DMA channel c CTRL: write 1 load, 3 readback; read bit 0 busy, bit 1 done |
 
+BriansBonerCores accelerator (`rtl/boner/`, C names and helpers in
+`sw/boner_mmio.h`). Every register is 32 bits; use 32-bit loads and stores.
+
+| offset | register |
+|---|---|
+| `0x00` | CTRL: bit 0 enables the block (0 holds it in reset), bits 11:8 scheduler interrupts to the 4 cores |
+| `0x04` | STATUS: cores halted (bits 3:0), snoop seen (bit 4, write 1 to clear) |
+| `0x50`-`0x64` | 2-SAT edge DMA: BASE, CFG (count, destination vector register, core mask), CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bits 31:16 edges streamed), IDX / DATA (edge table, 256 words) |
+| `0x70`-`0x7C` | HBM clause streamer on HBM channel NCH-1: ADDR (channel line), BEATS, CTRL (1 = start), STATUS (bit 0 busy, bit 1 done, bit 2 contradiction, bits 31:16 beats) |
+| `0x80`-`0x9C` | CDCL engine: CFG (variables, beats), BASE_ADDR, CTRL (1 = solve, 0 = stop), STATUS (bit 0 busy, bit 1 SAT, bit 2 UNSAT), DECISIONS, CONFLICTS, CLAUSE_IDX / CLAUSE_DATA (clause table: 64 lines of 16 packed 12-bit-variable edges) |
+
+`sw/boner_demo.c` streams 2-SAT edges by DMA, runs a 4-beat HBM clause
+stream, and has the CDCL engine prove one formula SAT (after a conflict and
+a backjump) and one UNSAT (two conflicts, decision stack exhausted). The
+four accelerator cores' instruction memories are loaded only by the
+simulator so far; a bus path to them is still to come. While the streamer
+runs it owns HBM channel NCH-1, so software should start it only when
+nothing else is reading that channel.
+
 ## Running a GPU program from the CPU
 
 `sw/gpu_demo.c`, in order:
@@ -125,13 +146,13 @@ GPU controller (`rtl/chip/gpu_ctrl.sv`, C names in `sw/brc.h`):
 
 ## Build and test
 
-Needs Verilator 5, `gcc-riscv64-unknown-elf`, and git.
+Needs Verilator 5 (5.020, Ubuntu's, or newer), `gcc-riscv64-unknown-elf`, and git.
 
 ```
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
@@ -167,6 +188,7 @@ Results (`+hbmlat=100`):
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
 | hello and smp_demo on 4 harts; irq_test | pass |
+| boner_demo: 2-SAT edge DMA, HBM clause stream, CDCL SAT and UNSAT | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
 
 Lint: `make lint` (everything, small) and `make lint-full` (all chip-level

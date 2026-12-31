@@ -44,17 +44,14 @@ module boner_cluster #(
     wire [63:0] sel_addr  = l1_req_addr_flat[grant_idx * 64 +: 64];
     wire [63:0] sel_wdata = l1_req_wdata_flat[grant_idx * 64 +: 64];
 
-    integer m;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rr_ptr <= 2'd0; l1_rdata <= 64'd0; snoop_valid <= 1'b0; snoop_addr <= 64'd0;
-            for (m = 0; m < 256; m = m + 1) shared_l1[m] <= 64'd0;
         end else begin
             snoop_valid <= 1'b0;
             if (any_req) begin
                 rr_ptr <= grant_idx + 2'd1;
                 if (l1_req_we[grant_idx]) begin
-                    shared_l1[sel_addr[10:3]] <= sel_wdata;
                     snoop_valid <= 1'b1;
                     snoop_addr  <= sel_addr;
                 end else begin
@@ -63,6 +60,10 @@ module boner_cluster #(
             end
         end
     end
+
+    // the shared L1 array: written without reset (contents are undefined until written)
+    always_ff @(posedge clk)
+        if (any_req && l1_req_we[grant_idx]) shared_l1[sel_addr[10:3]] <= sel_wdata;
 
     wire [31:0] unused_id [0:3];
     wire [63:0] unused_cycles [0:3];

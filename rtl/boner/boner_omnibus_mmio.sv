@@ -19,7 +19,12 @@ module boner_omnibus_mmio (
     output logic [31:0] s_axi_rdata,
     output logic [1:0]  s_axi_rresp,
     output logic        s_axi_rvalid,
-    input  logic        s_axi_rready
+    input  logic        s_axi_rready,
+    // combinational read of the doubleword at c_raddr (bits 2:0 ignored):
+    // {register at +4, register at +0}, for a bus that wants data in the
+    // cycle it presents the address
+    input  logic [7:0]  c_raddr,
+    output logic [63:0] c_rdata
 );
     wire _unused_wstrb = &{1'b0, s_axi_wstrb};
 
@@ -180,6 +185,27 @@ module boner_omnibus_mmio (
         end
     end
 
+    function automatic logic [31:0] rd_mux(input logic [7:0] a);
+        case (a)
+            8'h00: rd_mux = {20'd0, irq_reg, 7'd0, soft_rst_n};
+            8'h04: rd_mux = {20'd0, l1_req_grant, 3'd0, snoop_sticky, core_halted};
+            8'h08: rd_mux = last_snoop_addr[31:0];
+            8'h10: rd_mux = core_r10_flat[31:0];
+            8'h5C: rd_mux = {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
+            8'h70: rd_mux = last_vreg_data[31:0];
+            8'h74: rd_mux = last_vreg_data[63:32];
+            8'h80: rd_mux = {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
+            8'h84: rd_mux = {4'd0, cdcl_base_addr};
+            8'h88: rd_mux = {31'd0, cdcl_solve_start};
+            8'h8C: rd_mux = {cdcl_conflict_count[15:0], 13'd0, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
+            8'h90: rd_mux = cdcl_decision_count;
+            8'h94: rd_mux = cdcl_conflict_count;
+            default: rd_mux = 32'd0;
+        endcase
+    endfunction
+
+    assign c_rdata = {rd_mux({c_raddr[7:3], 3'b100}), rd_mux({c_raddr[7:3], 3'b000})};
+
     wire ar_fire = s_axi_arvalid && !s_axi_rvalid;
     assign s_axi_arready = ar_fire; assign s_axi_rresp = 2'b00;
     always_ff @(posedge aclk or negedge aresetn) begin
@@ -188,22 +214,7 @@ module boner_omnibus_mmio (
             if (s_axi_rvalid && s_axi_rready) s_axi_rvalid <= 1'b0;
             if (ar_fire) begin
                 s_axi_rvalid <= 1'b1;
-                case (s_axi_araddr)
-                    8'h00: s_axi_rdata <= {20'd0, irq_reg, 7'd0, soft_rst_n};
-                    8'h04: s_axi_rdata <= {20'd0, l1_req_grant, 3'd0, snoop_sticky, core_halted};
-                    8'h08: s_axi_rdata <= last_snoop_addr[31:0];
-                    8'h10: s_axi_rdata <= core_r10_flat[31:0];
-                    8'h5C: s_axi_rdata <= {edges_streamed, 9'd0, last_vreg_idx, dma_done_sticky, dma_busy};
-                    8'h70: s_axi_rdata <= last_vreg_data[31:0];
-                    8'h74: s_axi_rdata <= last_vreg_data[63:32];
-                    8'h80: s_axi_rdata <= {4'd0, cdcl_num_beats[11:0], 4'd0, cdcl_num_vars};
-                    8'h84: s_axi_rdata <= {4'd0, cdcl_base_addr};
-                    8'h88: s_axi_rdata <= {31'd0, cdcl_solve_start};
-                    8'h8C: s_axi_rdata <= {cdcl_conflict_count[15:0], 13'd0, cdcl_unsat_proven, cdcl_sat_found, cdcl_solve_busy};
-                    8'h90: s_axi_rdata <= cdcl_decision_count;
-                    8'h94: s_axi_rdata <= cdcl_conflict_count;
-                    default: s_axi_rdata <= 32'd0;
-                endcase
+                s_axi_rdata  <= rd_mux(s_axi_araddr);
             end
         end
     end

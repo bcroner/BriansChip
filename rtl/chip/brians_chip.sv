@@ -133,15 +133,17 @@ module brians_chip
     // ---------------- BriansBonerCores 3SAT/2SAT Accelerator (0x3000_2000) ----------------
     logic        bm_req, bm_we;
     logic [7:0]  bm_addr;
-    logic [31:0] bm_wdata, bm_rdata;
+    logic [31:0] bm_wdata;
+    logic [63:0] bm_rdata;
     /* verilator lint_off PINCONNECTEMPTY */
     boner_omnibus_mmio u_boner (
         .aclk(clk), .aresetn(rst_sync_n),
         .s_axi_awaddr(bm_addr), .s_axi_awvalid(bm_req && bm_we), .s_axi_awready(),
         .s_axi_wdata(bm_wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(bm_req && bm_we), .s_axi_wready(),
         .s_axi_bresp(), .s_axi_bvalid(), .s_axi_bready(1'b1),
-        .s_axi_araddr(bm_addr), .s_axi_arvalid(bm_req && !bm_we), .s_axi_arready(),
-        .s_axi_rdata(bm_rdata), .s_axi_rresp(), .s_axi_rvalid(), .s_axi_rready(1'b1)
+        .s_axi_araddr(bm_addr), .s_axi_arvalid(1'b0), .s_axi_arready(),
+        .s_axi_rdata(), .s_axi_rresp(), .s_axi_rvalid(), .s_axi_rready(1'b1),
+        .c_raddr(bm_addr), .c_rdata(bm_rdata)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 

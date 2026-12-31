@@ -41,12 +41,14 @@ module chip_periph #(
     output logic [7:0]           gm_wmask,
     input  logic                 gm_ack,
     input  logic [63:0]          gm_rdata,
-    // to BriansBonerCores MMIO accelerator (0x3000_2000)
+    // to BriansBonerCores MMIO accelerator (0x3000_2000): 32-bit registers.
+    // The bus address is doubleword aligned, so a write goes to the half its
+    // byte mask selects; a read returns both halves of the doubleword.
     output logic                 bm_req,
     output logic                 bm_we,
     output logic [7:0]           bm_addr,
     output logic [31:0]          bm_wdata,
-    input  logic [31:0]          bm_rdata,
+    input  logic [63:0]          bm_rdata,
     // to 512-bit 4,096-var HBM3 Clause Streamer
     output logic                 bhbm_start,
     output logic [31:0]          bhbm_base_addr,
@@ -91,10 +93,11 @@ module chip_periph #(
     wire  is_gpu   = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) ||
                      (io_addr >= GPU_WIN  && io_addr < GPU_WIN + GPU_WIN_BYTES);
     wire  is_boner = (io_addr[63:8] == 56'h0000_0000_3000_20);
-    assign bm_req   = io_req && is_boner;
+    wire  bm_hi     = io_we && !(|io_wmask[3:0]);          // a store to the upper word
+    assign bm_req   = io_req && is_boner && !io_line;
     assign bm_we    = io_we;
-    assign bm_addr  = io_addr[7:0];
-    assign bm_wdata = io_wdata[31:0];
+    assign bm_addr  = {io_addr[7:3], bm_hi, 2'b00};
+    assign bm_wdata = bm_hi ? io_wdata[63:32] : io_wdata[31:0];
     wire  [63:0] coff = io_addr - CLINT;
 
     assign io_busy  = 1'b0;
@@ -151,10 +154,9 @@ module chip_periph #(
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
         end else if (is_boner) begin
-            if (io_addr[7:0] == 8'h7C)
-                io_rdata = {32'd0, bhbm_processed, 13'd0, bhbm_conflict, bhbm_done, bhbm_busy};
-            else
-                io_rdata = {32'd0, bm_rdata};
+            io_rdata = bm_rdata;
+            if (io_addr[7:3] == 5'b0111_1)       // 0x78/0x7C: HBM streamer status in the upper word
+                io_rdata[63:32] = {bhbm_processed, 13'd0, bhbm_conflict, bhbm_done, bhbm_busy};
         end
     end
 
@@ -176,10 +178,10 @@ module chip_periph #(
         end else begin
             mtime         <= mtime + 64'd1;
             bhbm_start    <= 1'b0;
-            if (io_req && io_we && is_boner && !io_line) begin
-                if (io_addr[7:0] == 8'h70) bhbm_base_addr <= io_wdata[31:0];
-                if (io_addr[7:0] == 8'h74) bhbm_beats     <= io_wdata[15:0];
-                if (io_addr[7:0] == 8'h78) bhbm_start     <= io_wdata[0];
+            if (bm_req && io_we) begin
+                if (bm_addr == 8'h70) bhbm_base_addr <= bm_wdata;
+                if (bm_addr == 8'h74) bhbm_beats     <= bm_wdata[15:0];
+                if (bm_addr == 8'h78) bhbm_start     <= bm_wdata[0];
             end
             uart_tx_valid <= u_tx_valid;      // registered for the testbench
             uart_tx_data  <= u_tx_data;

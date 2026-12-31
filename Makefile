@@ -18,6 +18,8 @@ CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/
 BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_cdcl_dispatcher.sv rtl/boner/boner_cdcl_hbm_top.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
 DEFS := +define+BRV_RESET_PC=64\'h1000
+# -Wno-SIMILARNAME only where this Verilator knows the warning (newer than Ubuntu's 5.020)
+WNO := $(shell echo 'module t; endmodule' > /tmp/wno_t.sv; verilator --lint-only -Wno-SIMILARNAME /tmp/wno_t.sv >/dev/null 2>&1 && echo -Wno-SIMILARNAME)
 
 # simulated configuration
 SIMP := -GGROUPS=2 -GUNITS=32 -GNCH=4 -GDMA_CH=2 -GLANES=4
@@ -33,10 +35,10 @@ SIM := obj_dir/Vbrians_chip
 .PHONY: lint lint-full build sw isa isa-vm test clean
 
 lint:
-	verilator --lint-only -Wall -Wno-SIMILARNAME -Wno-SIMILARNAME $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
+	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
 
 lint-full:
-	verilator --lint-only -Wall -Wno-SIMILARNAME -Wno-SIMILARNAME $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
+	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
 	  $(CPU) lint/nand_group_blackbox.sv $(BONER) $(CHIP)
 
 $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
@@ -45,7 +47,7 @@ $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
 
 build: $(SIM)
 
-build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h sw/boner_mmio.h
+build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h sw/boner_mmio.h sw/boner_test.c
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
 
