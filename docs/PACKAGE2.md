@@ -134,8 +134,8 @@ the one drawn by one.
   together. In the simulation here, requests to dies 0, 1 and 3 read all ones.
 - **Real links.** Bandwidth here is one doubleword per round trip per die. A product needs PCIe or UCIe IP, and block transfers (DMA)
   between dies.
-- **3SAT on BriansOmnibus.** Its built-in accelerator's search engine needs a memory port that is not connected on
-  these dies. Use BriansSupercompute or the BriansArch die's copy.
+- **3SAT on BriansOmnibus.** Its built-in accelerator can search only problems that fit its registers' own table: the port for
+  reading clauses from memory is not connected on these dies. Use BriansSupercompute or the BriansArch die's copy.
 - **Interrupts between dies.** Programs wait on memory or registers.
 - **Linux.** BriansOmnibus has no supervisor mode or page tables, so package 2 runs bare-metal programs. Linux
   runs on the BriansRISCV cores in package 1.
