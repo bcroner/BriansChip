@@ -2,7 +2,7 @@
 #   make lint        Verilator lint of the whole chip, all warnings (small configuration)
 #   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
-#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, boner_demo, boner_selftest
+#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, irq_atomic, boner_demo, boner_selftest
 #                    and boner_stress (3SAT accelerator), gpu_demo
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
@@ -82,8 +82,8 @@ build/sw/irq_test.elf: sw/irq_test.S sw/link.ld
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -Wl,--no-warn-rwx-segments -T sw/link.ld $< -o $@
 
-sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf build/sw/boner_stress.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +elf=build/sw/boner_stress.elf +maxcycles=50000000
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf build/sw/boner_stress.elf build/sw/irq_atomic.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +elf=build/sw/boner_stress.elf +elf=build/sw/irq_atomic.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:

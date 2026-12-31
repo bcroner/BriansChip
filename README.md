@@ -68,8 +68,12 @@ cores read the CLINT's `mtime` as their `time` CSR. The CPU passes the
 official riscv-tests with HBM latencies from 1 to 300 cycles.
 
 The core is kept in step with [BriansRISCV](https://github.com/bcroner/BriansRISCV),
-which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a verbatim
-copy of its core files, plus this chip's own L1I, L1D, tile and cluster.
+which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a
+copy of its core files but for one change, plus this chip's own L1I, L1D, tile
+and cluster. The change is in `rob_640.sv`: an interrupt waits while the oldest
+instruction's memory access is in flight. BriansRISCV's memory answers in the
+same cycle, so it never needed this; here an interrupted atomic was performed
+twice.
 
 **Fabric.** The CPU port and every DMA lane is a master with one transaction
 in flight, so 65 masters keep up to 65 requests in flight. HBM writes are
@@ -182,7 +186,7 @@ Needs Verilator 5 (5.020, Ubuntu's, or newer), a RISC-V compiler (Ubuntu:
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, boner_selftest, boner_stress, gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), irq_atomic (atomics and a ticket lock under timer interrupts), boner_demo, boner_selftest, boner_stress, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make test        # lint, build, sw, isa
@@ -223,7 +227,7 @@ Results (`+hbmlat=100`):
 |---|---|
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
-| hello and smp_demo on 4 harts; irq_test | pass |
+| hello and smp_demo on 4 harts; irq_test; irq_atomic | pass |
 | boner_demo: 2-SAT edge DMA, 4 cores loaded and run from the CPU, HBM clause stream propagation and contradiction, CDCL SAT and UNSAT | pass |
 | boner_selftest; boner_stress (`+hbmlat=` 1, 7, 100, 300) | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
