@@ -12,6 +12,9 @@
 //                drivers), byte registers at offsets 0-7
 //   0x2000_0000  GPU controller registers  } forwarded to gpu_ctrl
 //   GPU_WIN      GPU group windows         }
+//   0x2100_0000  PCIe endpoint registers (pcie_ep.sv): the mailbox this chip
+//                shares with a BriansSupercompute host, its status and the
+//                count of host accesses. PLIC source 3 is the endpoint.
 // Anything else reads 0 and ignores writes.
 module chip_periph #(
     parameter int unsigned NUM_HARTS = 4,
@@ -70,6 +73,13 @@ module chip_periph #(
     output logic [NUM_HARTS-1:0] irq_mtip,
     output logic [63:0]          mtime_o,         // the CLINT time (the cores' time CSR)
     input  logic                 gpu_irq,         // GPU interrupt pending (PLIC source 2)
+    input  logic                 pcie_irq,        // the host left a mailbox word (PLIC source 3)
+    // to the PCIe endpoint's registers (0x2100_0000)
+    output logic                 pm_req,
+    output logic                 pm_we,
+    output logic [7:0]           pm_addr,
+    output logic [63:0]          pm_wdata,
+    input  logic [63:0]          pm_rdata,
     output logic [NUM_HARTS-1:0] irq_meip,        // from the PLIC
     output logic [NUM_HARTS-1:0] irq_seip,
     // devices
@@ -101,6 +111,11 @@ module chip_periph #(
     wire  is_gpu   = (io_addr >= GPU_REGS && io_addr < GPU_REGS + 64'h1_0000) ||
                      (io_addr >= GPU_WIN  && io_addr < GPU_WIN + GPU_WIN_BYTES);
     wire  is_boner = (io_addr[63:8] == 56'h0000_0000_3000_20);
+    wire  is_pcie  = (io_addr >= 64'h2100_0000 && io_addr < 64'h2100_0100);
+    assign pm_req   = io_req && is_pcie && !io_line;
+    assign pm_we    = io_we;
+    assign pm_addr  = io_addr[7:0];
+    assign pm_wdata = io_wdata;
     wire  bm_hi     = io_we && !(|io_wmask[3:0]);          // a store to the upper word
     assign bm_req   = io_req && is_boner && !io_line;
     assign bm_we    = io_we;
@@ -134,6 +149,7 @@ module chip_periph #(
         plic_src    = '0;
         plic_src[1] = uart_irq;
         plic_src[2] = gpu_irq;
+        plic_src[3] = pcie_irq;
     end
     plic #(.NSRC(31), .NHART(NUM_HARTS)) u_plic (
         .clk(clk), .rst_n(rst_n),
@@ -161,6 +177,8 @@ module chip_periph #(
             io_rdata = plic_rdata;
         end else if (is_gpu) begin
             io_rdata = gm_rdata;
+        end else if (is_pcie) begin
+            io_rdata = pm_rdata;
         end else if (is_boner) begin
             io_rdata = bm_rdata;
             if (io_addr[7:3] == 5'b0111_1)       // 0x78/0x7C: HBM streamer status in the upper word

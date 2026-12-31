@@ -11,6 +11,7 @@ with HBM.
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
 | memory | 4 HBM3 stacks, 128 pseudo-channel ports, 64 GB, interleaved by 64-byte line |
 | 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions (loaded and started by the CPU), a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware search engine (4,096-level decision stack, backtracking, UNSAT detection) |
+| PCIe endpoint | this chip as a device of a [BriansSupercompute](https://github.com/bcroner/BriansSupercompute) board (its spec section 9): the host reads and writes this chip's memory through the endpoint's BAR as a fabric master, and the two share a mailbox, with the host's word raising an interrupt here (`pcie_ep.sv`, registers at `0x2100_0000`, PLIC source 3) |
 | devices | boot ROM, CLINT timer, PLIC, 16550 UART, test status |
 | size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
 
@@ -95,9 +96,10 @@ and copies results back. Each group's `done` raises an interrupt.
 | `0x0000_1000` | boot ROM (4 KB) |
 | `0x0010_0000` | test status (simulation, bring-up): `0x5555` pass, `(code << 16) \| 0x3333` fail |
 | `0x0200_0000` | CLINT: `msip` (+4 per hart), `mtimecmp` at `+0x4000` (+8 per hart), `mtime` at `+0xBFF8` |
-| `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU |
+| `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU, source 3: PCIe endpoint |
 | `0x1000_0000` | UART: 16550A, byte registers at offsets 0-7 |
 | `0x2000_0000` | GPU controller registers (below) |
+| `0x2100_0000` | PCIe endpoint (below) |
 | `0x3000_2000` | BriansBonerCores 3SAT accelerator, 32-bit registers (below) |
 | `0x8000_0000` | HBM, 64 GB (cacheable) |
 | `0x100_0000_0000` | GPU group windows, 1 GB per group |
@@ -164,6 +166,35 @@ to 4,095 lines). They are two-literal implications. CFG's variable count must be
 highest variable any of them uses. The engine keeps each decision and
 backtracks to the most recent one it has not flipped; it does not learn
 clauses, so hard formulas can take exponential time.
+
+
+## PCIe endpoint
+
+This chip as a device of a [BriansSupercompute](https://github.com/bcroner/BriansSupercompute)
+board, whose spec (section 9) makes BriansSupercompute the board's boot master
+and this package a PCIe endpoint on a Gen6 x16 link. `rtl/chip/pcie_ep.sv` has
+two sides:
+
+* **The link**, driven by the other package's root complex one doubleword at a
+  time, the request held until the endpoint answers. Addresses below the BAR
+  size are the BAR, a window on this chip's memory at `RAM_BASE`, which the
+  endpoint reaches as a fabric master (port 1) -- so the host reads and writes
+  this chip's HBM. The 256 bytes above the BAR are the endpoint's own
+  registers: `HOST_MBOX`, `EP_MBOX` and a status bit saying whether this chip
+  has answered.
+* **This chip's software**, through the registers at `0x2100_0000`:
+
+| offset | register |
+|---|---|
+| `0x00` | `HOST_MBOX`: the word the host left (read only here) |
+| `0x08` | `EP_MBOX`: this chip's answer; writing it clears the interrupt |
+| `0x10` | `STATUS`: bit 0 a host word is waiting, bit 1 the link is up, bit 2 a link access is in flight |
+| `0x18` | `COUNT`: doublewords the host has moved through the BAR |
+
+A host write to `HOST_MBOX` raises PLIC source 3, so the harts need not poll.
+`make pcie-ep-test` drives the link the way the root complex does and checks
+both directions through the BAR, the mailbox both ways, the interrupt and the
+count.
 
 ## Running a GPU program from the CPU
 

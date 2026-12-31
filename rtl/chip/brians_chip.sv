@@ -12,6 +12,9 @@
 //            engine share HBM channel NCH-1 with the fabric (hbm_share.sv)
 //   Fabric   CPU port + DMA lanes to NCH HBM pseudo-channel ports and the MMIO
 //            devices (chip_fabric.sv)
+//   PCIe EP  the endpoint of a BriansSupercompute board's PCIe link: the host
+//            reads and writes this chip's memory through the endpoint's BAR as
+//            a fabric master, and the two share a mailbox (pcie_ep.sv)
 //   Devices  boot ROM, CLINT, UART, test status (chip_periph.sv)
 //
 // Boot: every hart starts in the boot ROM at 0x1000 and jumps to RAM_BASE,
@@ -31,7 +34,8 @@ module brians_chip
     parameter logic [63:0] RAM_BYTES = 64'h10_0000_0000,      // 64 GB
     parameter logic [63:0] GPU_REGS  = 64'h2000_0000,
     parameter logic [63:0] GPU_WIN   = 64'h100_0000_0000,
-    localparam int unsigned M        = 1 + DMA_CH * LANES,
+    parameter logic [63:0] PCIE_BAR_BYTES = 64'h1000_0000,    // the PCIe BAR: 256 MB of this chip's memory
+    localparam int unsigned M        = 2 + DMA_CH * LANES,    // the CPU, the PCIe endpoint, the DMA lanes
     localparam int unsigned TW       = $clog2(M + 2),     // the masters and the 3SAT accelerator's two readers
     localparam int unsigned CAW      = $clog2(RAM_BYTES / 64'd64 / 64'(NCH))
 )(
@@ -48,6 +52,15 @@ module brians_chip
     input  logic [NCH-1:0]          hbm_rsp_valid,
     input  logic [NCH-1:0][TW-1:0]  hbm_rsp_tag,
     input  logic [NCH-1:0][511:0]   hbm_rsp_rdata,
+    // PCIe endpoint link (to the board's root complex, one doubleword at a time)
+    input  logic                    pcie_lnk_req,
+    input  logic                    pcie_lnk_we,
+    input  logic [31:0]             pcie_lnk_addr,
+    input  logic [63:0]             pcie_lnk_wdata,
+    input  logic [7:0]              pcie_lnk_wmask,
+    output logic                    pcie_lnk_ready,
+    output logic [63:0]             pcie_lnk_rdata,
+    input  logic                    pcie_lnk_up,
     // UART transmit (to the pad-side serializer)
     output logic                    uart_tx_valid,
     output logic [7:0]              uart_tx_data,
@@ -70,7 +83,9 @@ module brians_chip
     logic [M-1:0]        m_req, m_we, m_line, m_gnt;
     logic [M-1:0][63:0]  m_addr, m_wdata, m_lmask, m_rdata;
     logic [M-1:0][7:0]   m_wmask;
+    /* verilator lint_off UNUSEDSIGNAL */   // master 1, the PCIe endpoint, reads doublewords, not lines
     logic [M-1:0][511:0] m_wline, m_rline;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic                inval_valid;
     logic [63:0]         inval_addr;
 
@@ -125,12 +140,34 @@ module brians_chip
         .g_clk_en(g_clk_en), .g_rst_n(g_rst_n), .g_cfg_we(g_cfg_we), .g_cfg_addr(g_cfg_addr),
         .g_cfg_data(g_cfg_data), .g_cfg_pid(g_cfg_pid), .g_rd_addr(g_rd_addr), .g_rd_data(g_rd_data),
         .g_done(g_done),
-        .l_req(m_req[M-1:1]), .l_we(m_we[M-1:1]), .l_line(m_line[M-1:1]), .l_addr(m_addr[M-1:1]),
-        .l_wline(m_wline[M-1:1]), .l_lmask(m_lmask[M-1:1]), .l_gnt(m_gnt[M-1:1]), .l_rline(m_rline[M-1:1]),
+        .l_req(m_req[M-1:2]), .l_we(m_we[M-1:2]), .l_line(m_line[M-1:2]), .l_addr(m_addr[M-1:2]),
+        .l_wline(m_wline[M-1:2]), .l_lmask(m_lmask[M-1:2]), .l_gnt(m_gnt[M-1:2]), .l_rline(m_rline[M-1:2]),
         .irq_meip(gpu_meip), .irq_any(gpu_irq)
     );
-    assign m_wdata[M-1:1] = '0;
-    assign m_wmask[M-1:1] = '0;
+    assign m_wdata[M-1:2] = '0;
+    assign m_wmask[M-1:2] = '0;
+
+    // ---------------- PCIe endpoint (0x2100_0000, fabric master 1) ----------------
+    // This chip as a device of a BriansSupercompute board: the host reads and
+    // writes this chip's memory through the endpoint's BAR, and the two share a
+    // mailbox (pcie_ep.sv, PLIC source 3).
+    logic        pm_req, pm_we, pcie_irq;
+    logic [7:0]  pm_addr;
+    logic [63:0] pm_wdata, pm_rdata;
+
+    pcie_ep #(.BAR_BASE(RAM_BASE), .BAR_BYTES(PCIE_BAR_BYTES)) u_pcie_ep (
+        .clk(clk), .rst_n(rst_sync_n),
+        .lnk_req_i(pcie_lnk_req), .lnk_we_i(pcie_lnk_we), .lnk_addr_i(pcie_lnk_addr),
+        .lnk_wdata_i(pcie_lnk_wdata), .lnk_wmask_i(pcie_lnk_wmask),
+        .lnk_ready_o(pcie_lnk_ready), .lnk_rdata_o(pcie_lnk_rdata), .lnk_up_i(pcie_lnk_up),
+        .m_req_o(m_req[1]), .m_we_o(m_we[1]), .m_line_o(m_line[1]), .m_addr_o(m_addr[1]),
+        .m_wdata_o(m_wdata[1]), .m_wmask_o(m_wmask[1]), .m_gnt_i(m_gnt[1]), .m_rdata_i(m_rdata[1]),
+        .io_req_i(pm_req), .io_we_i(pm_we), .io_addr_i(pm_addr), .io_wdata_i(pm_wdata),
+        .io_rdata_o(pm_rdata),
+        .irq_o(pcie_irq)
+    );
+    assign m_wline[1] = '0;
+    assign m_lmask[1] = '0;
 
     // ---------------- BriansBonerCores 3SAT/2SAT Accelerator (0x3000_2000) ----------------
     logic        bm_req, bm_we;
@@ -245,7 +282,8 @@ module brians_chip
         .bhbm_assign_t(bhbm_assign_t), .bhbm_assign_f(bhbm_assign_f),
         .bhbm_probe_var(bhbm_probe_var), .bhbm_probe(bhbm_probe),
         .irq_msip(msip), .irq_mtip(mtip), .mtime_o(mtime),
-        .gpu_irq(gpu_irq), .irq_meip(plic_meip), .irq_seip(plic_seip),
+        .gpu_irq(gpu_irq), .pcie_irq(pcie_irq),
+        .pm_req(pm_req), .pm_we(pm_we), .pm_addr(pm_addr), .pm_wdata(pm_wdata), .pm_rdata(pm_rdata), .irq_meip(plic_meip), .irq_seip(plic_seip),
         .uart_tx_valid(uart_tx_valid), .uart_tx_data(uart_tx_data),
         .uart_rx_valid(uart_rx_valid), .uart_rx_data(uart_rx_data), .uart_rx_ready(uart_rx_ready),
         .exit_valid(exit_valid), .exit_code(exit_code)

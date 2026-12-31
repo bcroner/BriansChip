@@ -16,7 +16,7 @@ CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wid
        rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
 CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/hbm_share.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
-        rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
+        rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/pcie_ep.sv rtl/chip/brians_chip.sv
 BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_cdcl_dispatcher.sv rtl/boner/boner_cdcl_hbm_top.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
 DEFS := +define+BRV_RESET_PC=64\'h1000
@@ -40,6 +40,15 @@ SIM := obj_dir/Vbrians_chip
 lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
 	verilator --lint-only -Wall $(WNO) --top-module boner_soc_256 rtl/boner/boner_core.sv rtl/boner/boner_cluster.sv rtl/boner/boner_soc_256.sv
+
+# The PCIe endpoint on its own: this chip as a device of a BriansSupercompute
+# board (rtl/chip/pcie_ep.sv)
+pcie-ep-test: obj_pcie_ep/Vpcie_ep
+	obj_pcie_ep/Vpcie_ep
+
+obj_pcie_ep/Vpcie_ep: rtl/chip/pcie_ep.sv tb/tb_pcie_ep.cpp
+	verilator -O2 --cc --exe --build -j $(JOBS) -Wall $(WNO) --top-module pcie_ep --Mdir obj_pcie_ep \
+	  -GBAR_BYTES="64'h100_0000" -CFLAGS "-O2 -std=c++17" rtl/chip/pcie_ep.sv $(CURDIR)/tb/tb_pcie_ep.cpp
 
 lint-full:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
@@ -109,7 +118,7 @@ isa-vm: $(SIM) build/riscv-tests
 	done; done
 	$(SIM) $$(for e in build/isa/*-v-*; do echo +elf=$$e; done) +maxcycles=4000000
 
-test: lint build sw isa
+test: lint build sw isa pcie-ep-test
 
 clean:
 	rm -rf obj_dir obj_boot build
