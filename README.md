@@ -198,8 +198,8 @@ job table `sw/gpu_demo.c` reads at `0x9000_0000`.
 
 **Linux.** The chip has the same memory map as BriansRISCV's cluster (CLINT,
 PLIC, 16550 UART, RAM at `0x8000_0000`), so the OpenSBI + Linux image that
-BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here unchanged. A copy
-is in `sw/linux/`. One command boots it to a BusyBox shell, types a few
+BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here. A copy, with the
+clock declared as 100 MHz, is in `sw/linux/`. One command boots it to a BusyBox shell, types a few
 commands and checks that the shell counts 4 processors:
 
 ```
