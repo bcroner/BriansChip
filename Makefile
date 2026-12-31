@@ -7,6 +7,7 @@
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
 #   make isa-vm      the Sv39 virtual-memory riscv-tests (ui/um/ua/uc/uf/ud; slow, needs picolibc)
+#   make linux       boot Linux to a shell (hours; saves checkpoints, run it again to go on)
 #   make test        all of the above but lint-full
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
@@ -34,7 +35,7 @@ RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
 SIM := obj_dir/Vbrians_chip
 
-.PHONY: lint lint-full build sw isa isa-vm test clean
+.PHONY: lint lint-full build boot-sim linux sw isa isa-vm test clean
 
 lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
@@ -55,6 +56,23 @@ $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
 build: $(SIM)
+
+# The same chip with a small GPU (idle while Linux boots), tuned for long runs
+# and able to save and restore the whole machine (+save, +restore).
+BOOT := obj_boot/Vbrians_chip
+BOOT_THREADS ?= 1
+$(BOOT): $(RTL) tb/tb_chip.cpp sim/*.hpp
+	@mkdir -p build
+	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier rtl/gpu/nand_unit_hier.sv >build/probe.log 2>&1; \
+	  then : > build/vlflags; else echo "-fno-expand" > build/vlflags; echo "this Verilator crashes on the GPU unit: building with -fno-expand"; fi
+	verilator -O3 $$(cat build/vlflags) --savable --threads $(BOOT_THREADS) --cc --exe --build -j $(JOBS) --Mdir obj_boot -Wno-fatal -Wno-lint -Wno-style $(DEFS) \
+	  -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=4 --top-module brians_chip $(RTL) tb/tb_chip.cpp \
+	  -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBAL=-O2" -CFLAGS "-std=c++20 -I$(CURDIR)/sim -DTB_SAVABLE -DTB_GROUPS=2 -DTB_UNITS=4 -DTB_NCH=4 -DTB_TW=4"
+
+boot-sim: $(BOOT)
+
+linux:
+	sh sw/linux/boot.sh
 
 build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h sw/boner_mmio.h sw/boner_test.c
 	mkdir -p build/sw
@@ -94,4 +112,4 @@ isa-vm: $(SIM) build/riscv-tests
 test: lint build sw isa
 
 clean:
-	rm -rf obj_dir build
+	rm -rf obj_dir obj_boot build
