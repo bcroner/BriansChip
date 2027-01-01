@@ -11,6 +11,7 @@
 #   make pkg8        all eight dies; needs bcroner/BriansBonerCores at $(BONERCORES)
 #   make pkg2        both packages together: CPUs, graphics, computing, screens
 #   make linux       boot Linux to a shell (hours; saves checkpoints, run it again to go on)
+#   make board-lib   the chip as a library, for BriansSupercompute's two-package board simulation
 #   make test        all of the above but lint-full
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
@@ -49,6 +50,10 @@ lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
 	verilator --lint-only -Wall $(WNO) --top-module boner_soc_256 rtl/boner/boner_core.sv rtl/boner/boner_cluster.sv rtl/boner/boner_soc_256.sv
 
+# The program that answers a BriansSupercompute host over the endpoint's mailbox
+# (run from that repo: its make board-test joins the two packages at the link)
+pcie-board-sw: build/sw/pcie_board.elf
+
 # The PCIe endpoint on its own: this chip as a device of a BriansSupercompute
 # board (rtl/chip/pcie_ep.sv)
 pcie-ep-test: obj_pcie_ep/Vpcie_ep
@@ -74,6 +79,27 @@ $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp build/vlflags
 	  --top-module brians_chip $(RTL) tb/tb_chip.cpp -CFLAGS "-O1 -std=c++20 -I$(CURDIR)/sim $(SIMD)"
 
 build: $(SIM)
+
+# The chip verilated as a library ($(BOARD_LIB)/libVbrians_chip.a and
+# Vbrians_chip.h), for a testbench that holds this chip beside another model:
+# BriansSupercompute's tb/tb_board.cpp joins the two packages at the PCIe link.
+# Same RTL and, by default, the same configuration as the simulator above
+# (TB_NCH and TB_TW in $(BOARD_LIB)/tbflags). A long run on the other side (its
+# Linux boot) can ask for a lighter chip, e.g.
+#   make board-lib BOARD_LIB=obj_lib_light BOARD_SIMP="-GNUM_CORES=1 -GGROUPS=1 -GUNITS=32 -GNCH=4 -GDMA_CH=2 -GLANES=4"
+# which keeps the endpoint, fabric, HBM ports and one hart and so the whole path
+# the link exercises.
+BOARD_LIB  ?= obj_lib
+BOARD_SIMP ?= $(SIMP)
+board-lib: $(BOARD_LIB)/libVbrians_chip.a
+
+$(BOARD_LIB)/libVbrians_chip.a: $(RTL)
+	@mkdir -p build
+	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier rtl/gpu/nand_unit_hier.sv >build/probe.log 2>&1; \
+	  then : > build/vlflags; else echo "-fno-expand" > build/vlflags; fi
+	verilator -O2 $$(cat build/vlflags) --cc --build -j $(JOBS) -Wno-fatal -Wno-lint -Wno-style $(DEFS) $(BOARD_SIMP) \
+	  --Mdir $(BOARD_LIB) --top-module brians_chip $(RTL) -CFLAGS "-O1 -std=c++20"
+	echo "$(SIMD)" > $(BOARD_LIB)/tbflags
 
 # The same chip with a small GPU (idle while Linux boots), tuned for long runs
 # and able to save and restore the whole machine (+save, +restore).
@@ -182,7 +208,7 @@ pkg8: $(SIM8) $(ELF8) $(QUIET8)
 	$(SIM8) $(ELF8) +lat=5 +jitter=0 +pkglat=3
 	$(SIM8) $(ELF8) +lat=20 +jitter=90 +pkglat=60
 
-test: lint pkg2-lint build sw isa pcie-ep-test pkg2
+test: lint pkg2-lint build sw isa pcie-ep-test pcie-board-sw pkg2
 
 clean:
 	rm -rf obj_dir obj_boot build
