@@ -2,7 +2,7 @@
 #   make lint        Verilator lint of the whole chip, all warnings (small configuration)
 #   make lint-full   lint of the chip at full size (256 groups, 128 HBM channels, 16 DMA channels; groups as black boxes)
 #   make build       chip simulator (2 GPU groups of 32 units, 4 HBM channels, 2 DMA channels)
-#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, boner_demo, boner_selftest
+#   make sw          the C programs: hello and smp_demo (4 harts), irq_test, irq_atomic, boner_demo, boner_selftest
 #                    and boner_stress (3SAT accelerator), gpu_demo
 #   make isa         official riscv-tests on the chip's CPU (through the caches and HBM model):
 #                    rv64ui/um/ua/uc/uf/ud/mi/si
@@ -10,6 +10,7 @@
 #   make pkg2-lint   lint of the second package (docs/PACKAGE2.md), all warnings
 #   make pkg8        all eight dies; needs bcroner/BriansBonerCores at $(BONERCORES)
 #   make pkg2        both packages together: CPUs, graphics, computing, screens
+#   make linux       boot Linux to a shell (hours; saves checkpoints, run it again to go on)
 #   make test        all of the above but lint-full
 
 CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wide.sv rtl/cpu/decode_10wide.sv \
@@ -18,7 +19,7 @@ CPU := rtl/cpu/riscv_mclass_pkg.sv rtl/cpu/tage_predictor.sv rtl/cpu/fetch_10wid
        rtl/cpu/riscv_soc_tile.sv rtl/cpu/cpu_cluster.sv
 GPU := rtl/gpu/benes_network.sv rtl/gpu/nand_unit_xbar.sv rtl/gpu/nand_unit_hier.sv rtl/gpu/nand_group.sv
 CHIP := rtl/chip/clock_gate.sv rtl/chip/reset_sync.sv rtl/chip/hbm_queue.sv rtl/chip/hbm_share.sv rtl/chip/chip_fabric.sv rtl/chip/uart16550.sv rtl/chip/plic.sv rtl/chip/chip_periph.sv \
-        rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/brians_chip.sv
+        rtl/chip/gpu_dma.sv rtl/chip/gpu_ctrl.sv rtl/chip/pcie_ep.sv rtl/chip/brians_chip.sv
 BONER := rtl/boner/boner_core.sv rtl/boner/boner_dma_2sat.sv rtl/boner/boner_cluster.sv rtl/boner/boner_cdcl_dispatcher.sv rtl/boner/boner_cdcl_hbm_top.sv rtl/boner/boner_omnibus_mmio.sv rtl/boner/boner_hbm_streamer_4k.sv
 RTL := $(CPU) $(GPU) $(BONER) $(CHIP)
 # the second package (docs/PACKAGE2.md): BriansOmnibus x2 and BWGFGPU x2
@@ -42,11 +43,20 @@ RVTESTS_COMMIT := d11abcf43810c3f3abcb3e033d4b7de165cd07e7
 ISA_SKIP := rv64mi-p-breakpoint rv64ui-p-ma_data rv64ui-v-ma_data
 SIM := obj_dir/Vbrians_chip
 
-.PHONY: lint lint-full build sw isa isa-vm pkg2 pkg2-lint pkg8 test clean
+.PHONY: lint lint-full build boot-sim linux sw isa isa-vm pkg2 pkg2-lint pkg8 pcie-ep-test test clean
 
 lint:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=2 --top-module brians_chip $(RTL)
 	verilator --lint-only -Wall $(WNO) --top-module boner_soc_256 rtl/boner/boner_core.sv rtl/boner/boner_cluster.sv rtl/boner/boner_soc_256.sv
+
+# The PCIe endpoint on its own: this chip as a device of a BriansSupercompute
+# board (rtl/chip/pcie_ep.sv)
+pcie-ep-test: obj_pcie_ep/Vpcie_ep
+	obj_pcie_ep/Vpcie_ep
+
+obj_pcie_ep/Vpcie_ep: rtl/chip/pcie_ep.sv tb/tb_pcie_ep.cpp
+	verilator -O2 --cc --exe --build -j $(JOBS) -Wall $(WNO) --top-module pcie_ep --Mdir obj_pcie_ep \
+	  -GBAR_BYTES="64'h100_0000" -CFLAGS "-O2 -std=c++17" rtl/chip/pcie_ep.sv $(CURDIR)/tb/tb_pcie_ep.cpp
 
 lint-full:
 	verilator --lint-only -Wall $(WNO) $(DEFS) -GGROUPS=256 -GUNITS=256 -GNCH=128 -GDMA_CH=16 -GLANES=4 --top-module brians_chip \
@@ -65,6 +75,23 @@ $(SIM): $(RTL) tb/tb_chip.cpp sim/*.hpp build/vlflags
 
 build: $(SIM)
 
+# The same chip with a small GPU (idle while Linux boots), tuned for long runs
+# and able to save and restore the whole machine (+save, +restore).
+BOOT := obj_boot/Vbrians_chip
+BOOT_THREADS ?= 1
+$(BOOT): $(RTL) tb/tb_chip.cpp sim/*.hpp
+	@mkdir -p build
+	@if verilator -O2 --cc -Wno-fatal -Wno-lint -Wno-style --Mdir build/probe --top-module nand_unit_hier rtl/gpu/nand_unit_hier.sv >build/probe.log 2>&1; \
+	  then : > build/vlflags; else echo "-fno-expand" > build/vlflags; echo "this Verilator crashes on the GPU unit: building with -fno-expand"; fi
+	verilator -O3 $$(cat build/vlflags) --savable --threads $(BOOT_THREADS) --cc --exe --build -j $(JOBS) --Mdir obj_boot -Wno-fatal -Wno-lint -Wno-style $(DEFS) \
+	  -GGROUPS=2 -GUNITS=4 -GNCH=4 -GDMA_CH=2 -GLANES=4 --top-module brians_chip $(RTL) tb/tb_chip.cpp \
+	  -MAKEFLAGS "OPT_FAST=-O2 OPT_GLOBAL=-O2" -CFLAGS "-std=c++20 -I$(CURDIR)/sim -DTB_SAVABLE -DTB_GROUPS=2 -DTB_UNITS=4 -DTB_NCH=4 -DTB_TW=4"
+
+boot-sim: $(BOOT)
+
+linux:
+	sh sw/linux/boot.sh
+
 build/sw/%.elf: sw/%.c sw/crt0.S sw/link.ld sw/brv.h sw/brc.h sw/boner_mmio.h sw/boner_test.c
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -O2 -ffreestanding -Wl,--no-warn-rwx-segments -T sw/link.ld sw/crt0.S $< -o $@
@@ -73,8 +100,8 @@ build/sw/irq_test.elf: sw/irq_test.S sw/link.ld
 	mkdir -p build/sw
 	$(RVGCC) $(RVFLAGS) -Wl,--no-warn-rwx-segments -T sw/link.ld $< -o $@
 
-sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf build/sw/boner_stress.elf
-	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +elf=build/sw/boner_stress.elf +maxcycles=50000000
+sw: $(SIM) build/sw/hello.elf build/sw/gpu_demo.elf build/sw/smp_demo.elf build/sw/irq_test.elf build/sw/boner_demo.elf build/sw/boner_selftest.elf build/sw/boner_stress.elf build/sw/irq_atomic.elf
+	$(SIM) +elf=build/sw/hello.elf +elf=build/sw/smp_demo.elf +elf=build/sw/irq_test.elf +elf=build/sw/boner_demo.elf +elf=build/sw/boner_selftest.elf +elf=build/sw/boner_stress.elf +elf=build/sw/irq_atomic.elf +maxcycles=50000000
 	$(SIM) +gpu +elf=build/sw/gpu_demo.elf
 
 build/riscv-tests:
@@ -155,7 +182,7 @@ pkg8: $(SIM8) $(ELF8) $(QUIET8)
 	$(SIM8) $(ELF8) +lat=5 +jitter=0 +pkglat=3
 	$(SIM8) $(ELF8) +lat=20 +jitter=90 +pkglat=60
 
-test: lint pkg2-lint build sw isa pkg2
+test: lint pkg2-lint build sw isa pcie-ep-test pkg2
 
 clean:
-	rm -rf obj_dir build
+	rm -rf obj_dir obj_boot build

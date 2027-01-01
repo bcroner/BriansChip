@@ -314,6 +314,10 @@ module rob_640
 
     // ---------------- data-port request (depends only on the head entry) ----------------
     logic        irq_take;
+    // The head's memory access has been requested and not yet answered. No
+    // interrupt is taken then: the access will happen, so the instruction has
+    // to retire (an AMO would otherwise be performed again after the handler).
+    logic        hd_inflight;
     logic [63:0] irq_code;
 
     // translation at the head
@@ -393,7 +397,7 @@ module rob_640
             else if (s_en[9])  irq_code = 64'd9;
             else if (s_en[1])  irq_code = 64'd1;
             else if (s_en[5])  irq_code = 64'd5;
-            irq_take = (count != '0) && ((m_en | s_en) != '0);
+            irq_take = (count != '0) && ((m_en | s_en) != '0) && !hd_inflight;
         end
         hd_mis   = (hd.funct3[1:0] == 2'd1 && hd.result[0]   != 1'b0) ||
                    (hd.funct3[1:0] == 2'd2 && hd.result[1:0] != 2'd0) ||
@@ -798,8 +802,11 @@ module rob_640
             csr_fflags   <= '0;
             st_fs        <= 2'd0;
             for (int k = 0; k < 32; k++) fpr[k] <= '0;
+            hd_inflight  <= 1'b0;
         end else begin
             int unsigned n_disp;
+
+            hd_inflight  <= dreq_o && !w_active && !dready_i;
 
             // ---- completion
             for (int p = 0; p < NUM_ALU; p++) begin

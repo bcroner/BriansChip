@@ -15,7 +15,7 @@ module two_packages
     localparam int unsigned CAW     = $clog2(RAM_BYTES / 64'd64 / 64'(NCH)),
     localparam int unsigned OTW     = 1,
     localparam int unsigned GTW     = $clog2(LANES + 3),
-    localparam int unsigned ATW     = 3               // brians_chip with DMA_CH = 1, LANES = 4
+    localparam int unsigned ATW     = 4               // brians_chip with DMA_CH = 1, LANES = 4
 )(
     input  logic                            clk,
     input  logic                            rst_n,
@@ -156,7 +156,8 @@ module two_packages
     logic [63:0]             a_exit;
     logic [1:0]              a_stall;
     logic [63:0]             a_minst [2];
-    logic                    a_rxr;
+    logic                    a_rxr, p_ready;
+    logic [63:0]             p_rdata;
     brians_chip #(.NUM_CORES(2), .GROUPS(GROUPS), .UNITS(UNITS), .DMA_CH(1), .LANES(4), .NCH(NCH), .RAM_BYTES(RAM_BYTES), .LINKED(1'b1)) u_arch (
         .clk(clk), .rst_n(rst_n),
         .hbm_req_valid(mem_req_valid[4]), .hbm_req_ready('1), .hbm_req_we(mem_req_we[4]), .hbm_req_addr(ar_addr),
@@ -166,6 +167,8 @@ module two_packages
         .exit_valid(exit_valid[2]), .exit_code(a_exit),
         .lk_req(iq), .lk_we(iw), .lk_line(il), .lk_addr(iaddr), .lk_wdata(iwd), .lk_wmask(iwm), .lk_wline(iwl), .lk_lmask(ilm), .lk_gnt(ig), .lk_rdata(ird), .lk_rline(irl),
         .eg_req(eq), .eg_we(ew), .eg_line(el), .eg_addr(eaddr), .eg_wdata(ewd), .eg_wmask(ewm), .eg_ack(ea), .eg_rline(erl),
+        .pcie_lnk_req(1'b0), .pcie_lnk_we(1'b0), .pcie_lnk_addr('0), .pcie_lnk_wdata('0), .pcie_lnk_wmask('0),
+        .pcie_lnk_ready(p_ready), .pcie_lnk_rdata(p_rdata), .pcie_lnk_up(1'b0),
         .core_stall(a_stall), .minstret(a_minst));
     assign exit_code[2] = a_exit[31:0];
 

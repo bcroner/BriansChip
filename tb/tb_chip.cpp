@@ -9,6 +9,13 @@
 // appeared on the console (or at once). +exit_on ends the run as a pass when
 // the console prints TEXT. +stall=N fails a run in which no instruction
 // retires for N cycles (default 200000; 0 = never, for an idle OS).
+// +fail_on=TEXT ends it as a failure (e.g. "Kernel panic").
+//
+// Long runs (builds with TB_SAVABLE: make boot-sim): +save=FILE writes the whole
+// machine (chip, HBM, console) to FILE every +save_every=N cycles, keeping the
+// one before as FILE.1, and on SIGINT, SIGTERM or SIGHUP, which then end the run with
+// exit status 3. +restore=FILE goes on from there, cycle for cycle (no +elf or
+// +bin needed); it takes a file of the same build only.
 //
 // Each ELF runs on a fresh chip: the image is placed in the HBM model, reset is
 // released, and every hart starts in the boot ROM and jumps to 0x8000_0000.
@@ -28,11 +35,16 @@
 //            result (where the program puts the readback)
 #include "Vbrians_chip.h"
 #include "verilated.h"
+#ifdef TB_SAVABLE
+#include "verilated_save.h"
+#endif
 
 #include "group_mapper_hier.hpp"
 #include "isa_lifter.hpp"
 
 #include <array>
+#include <chrono>
+#include <csignal>
 #include <cstring>
 #include <type_traits>
 #include <cstdio>
@@ -180,13 +192,77 @@ template <class T> static uint64_t get_field(const T& w, unsigned lo, unsigned n
     return v;
 }
 
-struct Result { bool pass = false; uint64_t cycles = 0; std::string why, uart; };
+struct Result { bool pass = false, stopped = false; uint64_t cycles = 0; std::string why, uart; };
 
 struct Options {
     bool gpu = false, verbose = false;
     uint64_t lat = 100, max_cycles = 5000000, stall = 200000;
-    std::string input, input_after, exit_on;
+    std::string input, input_after, exit_on, fail_on, save, restore;
+    uint64_t save_every = 20000000;
 };
+
+static volatile std::sig_atomic_t g_stop = 0;
+extern "C" void on_stop(int) { g_stop = 1; }
+
+static bool ends_with(const std::string& s, const std::string& t) {
+    return !t.empty() && s.size() >= t.size() && s.compare(s.size() - t.size(), std::string::npos, t) == 0;
+}
+
+#ifdef TB_SAVABLE
+// Everything a run holds outside the model.
+struct Machine {
+    Memory& mem;
+    std::vector<std::deque<Pending>>& q;
+    std::string& uart;
+    uint64_t &cycle, &last_progress, &last_minstret, &input_pos, &lat;
+    bool& input_go;
+};
+static constexpr uint64_t SAVE_MAGIC = 0x3150414E53435242ull;   // "BRCSNAP1"
+
+static bool save_machine(const std::string& path, Machine m, Vbrians_chip& top) {
+    const std::string tmp = path + ".tmp";
+    {
+        VerilatedSave f;
+        f.open(tmp);
+        if (!f.isOpen()) return false;
+        auto u = [&](uint64_t v) { f.write(&v, 8); };
+        u(SAVE_MAGIC);
+        for (uint64_t v : {m.cycle, m.last_progress, m.last_minstret, m.input_pos, m.lat, uint64_t(m.input_go)}) u(v);
+        u(m.uart.size());
+        f.write(m.uart.data(), m.uart.size());
+        for (auto& d : m.q) {
+            u(d.size());
+            for (auto& p : d) { u(p.ready); u(p.tag); f.write(p.data.data(), 64); }
+        }
+        u(m.mem.lines.size());
+        for (auto& [ln, l] : m.mem.lines) { u(ln); f.write(l.data(), 64); }
+        f << top;
+        u(SAVE_MAGIC);
+        f.close();
+    }
+    std::rename(path.c_str(), (path + ".1").c_str());           // none the first time
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+static bool restore_machine(const std::string& path, Machine m, Vbrians_chip& top) {
+    VerilatedRestore f;
+    f.open(path);
+    if (!f.isOpen()) return false;
+    auto u = [&] { uint64_t v = 0; f.read(&v, 8); return v; };
+    if (u() != SAVE_MAGIC) return false;
+    m.cycle = u(); m.last_progress = u(); m.last_minstret = u(); m.input_pos = u(); m.lat = u(); m.input_go = u() != 0;
+    m.uart.resize(size_t(u()));
+    f.read(m.uart.data(), m.uart.size());
+    for (auto& d : m.q) {
+        d.resize(size_t(u()));
+        for (auto& p : d) { p.ready = u(); p.tag = uint32_t(u()); f.read(p.data.data(), 64); }
+    }
+    m.mem.lines.clear();
+    for (uint64_t n = u(); n; --n) { const uint64_t ln = u(); f.read(m.mem.line(ln).data(), 64); }
+    f >> top;                                                    // ends the program if the build differs
+    return u() == SAVE_MAGIC;
+}
+#endif
 
 static bool load_bin(const std::string& spec, Memory& mem) {
     const size_t at = spec.rfind('@');
@@ -207,14 +283,15 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
     Memory mem;
     uint64_t tohost = 0;
     const bool gpu = o.gpu, verbose = o.verbose;
-    const uint64_t lat = o.lat, max_cycles = o.max_cycles;
+    uint64_t lat = o.lat;
+    const uint64_t max_cycles = o.max_cycles;
     for (auto& e : elfs)
         if (!load_elf(e, mem, tohost)) { r.why = "cannot load " + e; return r; }
     for (auto& b : bins)
         if (!load_bin(b, mem)) { r.why = "cannot load " + b + " (FILE@ADDR, ADDR in RAM)"; return r; }
     std::string input = o.input;
     for (size_t i; (i = input.find("\\n")) != std::string::npos;) input.replace(i, 2, "\n");
-    size_t input_pos = 0;
+    uint64_t input_pos = 0;
     bool input_go = o.input_after.empty();
     std::mt19937_64 rng(2026);
     if (gpu) make_gpu_jobs(mem, rng);
@@ -233,7 +310,27 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
     for (int i = 0; i < 4; ++i) { top->clk = 1; top->eval(); top->clk = 0; top->eval(); }
     top->rst_n = 1;
 
+#ifdef TB_SAVABLE
+    Machine self{mem, q, r.uart, cycle, last_progress, last_minstret, input_pos, lat, input_go};
+    if (!o.restore.empty()) {
+        if (!restore_machine(o.restore, self, *top)) { r.why = "cannot restore " + o.restore; return r; }
+        std::printf("%s\n[continuing from cycle %llu; the console so far is above]\n", r.uart.c_str(), (unsigned long long)cycle);
+        std::fflush(stdout);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t c0 = cycle;
+#endif
+
     while (cycle < max_cycles) {
+#ifdef TB_SAVABLE
+        if (!o.save.empty() && (g_stop || (cycle != c0 && cycle % o.save_every == 0))) {
+            const bool ok = save_machine(o.save, self, *top);
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "[%s at cycle %llu, %llu instructions; %.0f cycles/s]\n", ok ? "saved" : "SAVE FAILED",
+                         (unsigned long long)cycle, (unsigned long long)last_minstret, s > 0 ? double(cycle - c0) / s : 0.0);
+        }
+#endif
+        if (g_stop) { r.why = o.save.empty() ? "stopped" : "stopped; +restore goes on from here"; r.stopped = true; r.cycles = cycle; return r; }
         // answers due this cycle (one per channel)
         top->hbm_rsp_valid = 0;
         for (int c = 0; c < TB_NCH; ++c) {
@@ -241,8 +338,7 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
                 const Pending& p = q[size_t(c)].front();
                 top->hbm_rsp_valid |= (1u << c);
                 for (unsigned i = 0; i < TB_TW; ++i) set_bit(top->hbm_rsp_tag, unsigned(c) * TB_TW + i, (p.tag >> i) & 1);
-                for (unsigned byte = 0; byte < 64; ++byte)
-                    for (unsigned k = 0; k < 8; ++k) set_bit(top->hbm_rsp_rdata, unsigned(c) * 512 + 8 * byte + k, (p.data[byte] >> k) & 1);
+                std::memcpy(reinterpret_cast<uint8_t*>(&top->hbm_rsp_rdata[0]) + 64 * c, p.data.data(), 64);
             }
         }
         top->clk = 0;
@@ -257,9 +353,9 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
             const uint64_t ln = caddr * TB_NCH + uint64_t(c);
             Line& L = mem.line(ln);
             if (we) {
+                const uint8_t* wd = reinterpret_cast<const uint8_t*>(&top->hbm_req_wdata[0]) + 64 * c;
                 for (unsigned byte = 0; byte < 64; ++byte)
-                    if (get_bit(top->hbm_req_wmask, unsigned(c) * 64 + byte))
-                        L[byte] = uint8_t(get_field(top->hbm_req_wdata, unsigned(c) * 512 + 8 * byte, 8));
+                    if (get_bit(top->hbm_req_wmask, unsigned(c) * 64 + byte)) L[byte] = wd[byte];
                 const uint64_t a = RAM_BASE + ln * 64;
                 if (tohost && (tohost >> 6) == (a >> 6)) {
                     uint32_t v;
@@ -287,15 +383,9 @@ static Result run(const std::vector<std::string>& elfs, const std::vector<std::s
         if (top->uart_tx_valid) {
             r.uart += char(top->uart_tx_data);
             if (verbose) { std::putchar(char(top->uart_tx_data)); std::fflush(stdout); }
-            if (!input_go && r.uart.size() >= o.input_after.size() &&
-                r.uart.compare(r.uart.size() - o.input_after.size(), std::string::npos, o.input_after) == 0)
-                input_go = true;
-            if (!o.exit_on.empty() && r.uart.size() >= o.exit_on.size() &&
-                r.uart.compare(r.uart.size() - o.exit_on.size(), std::string::npos, o.exit_on) == 0) {
-                r.pass = true;
-                r.cycles = cycle;
-                return r;
-            }
+            if (!input_go && ends_with(r.uart, o.input_after)) input_go = true;
+            if (ends_with(r.uart, o.exit_on)) { r.pass = true; r.cycles = cycle; return r; }
+            if (ends_with(r.uart, o.fail_on)) { r.why = "the console printed \"" + o.fail_on + "\""; r.cycles = cycle; return r; }
         }
         // UART input: offer the next byte; it is taken when the UART is ready
         if (top->uart_rx_valid && top->uart_rx_ready) ++input_pos;
@@ -335,23 +425,32 @@ int main(int argc, char** argv) {
         else if (a.rfind("+input=", 0) == 0) o.input = a.substr(7);
         else if (a.rfind("+input_after=", 0) == 0) o.input_after = a.substr(13);
         else if (a.rfind("+exit_on=", 0) == 0) o.exit_on = a.substr(9);
+        else if (a.rfind("+fail_on=", 0) == 0) o.fail_on = a.substr(9);
+#ifdef TB_SAVABLE
+        else if (a.rfind("+save=", 0) == 0) o.save = a.substr(6);
+        else if (a.rfind("+save_every=", 0) == 0) o.save_every = std::max<uint64_t>(1, std::stoull(a.substr(12)));
+        else if (a.rfind("+restore=", 0) == 0) o.restore = a.substr(9);
+#endif
     }
+    if (!o.save.empty()) { std::signal(SIGINT, on_stop); std::signal(SIGTERM, on_stop); std::signal(SIGHUP, on_stop); }
     // each ELF is its own run; +bin images (with any ELFs given alongside) make one run
     std::vector<std::vector<std::string>> runs;
-    if (bins.empty()) for (auto& e : elfs) runs.push_back({e});
+    if (bins.empty() && o.restore.empty()) for (auto& e : elfs) runs.push_back({e});
     else runs.push_back(elfs);
     const bool verbose = o.verbose, gpu = o.gpu;
     int fails = 0;
     for (auto& re : runs) {
         const Result r = run(re, bins.empty() ? std::vector<std::string>{} : bins, o);
-        const std::string e = re.empty() ? bins[0] : re[0];
+        const std::string e = !re.empty() ? re[0] : !bins.empty() ? bins[0] : o.restore;
         std::string name = e.substr(e.find_last_of('/') + 1);
-        std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : "FAIL", (unsigned long long)r.cycles,
+        std::printf("%-28s %s  %llu cycles%s%s\n", name.c_str(), r.pass ? "PASS" : r.stopped ? "SAVED" : "FAIL", (unsigned long long)r.cycles,
                     r.why.empty() ? "" : "  ", r.why.c_str());
         if (!verbose && !r.uart.empty() && (gpu || !r.pass)) std::printf("%s", r.uart.c_str());
+        if (r.stopped) return 3;
         fails += !r.pass;
     }
     std::printf("%zu runs, %d failures\n", runs.size(), fails);
+    if (runs.empty()) return 2;   // nothing ran: not a pass
     if (!fails) std::printf("ALL TESTS PASSED\n");
     return fails ? 1 : 0;
 }

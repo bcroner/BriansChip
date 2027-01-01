@@ -71,6 +71,7 @@ module chip_fabric #(
     input  logic [511:0]          io_rline
 );
     localparam int unsigned CB = (NCH > 1) ? $clog2(NCH) : 1;
+    localparam int unsigned MW = (M > 1) ? $clog2(M) : 1;           // a master's number; tags may be wider
 
     function automatic logic is_hbm(input logic [63:0] a);
         return a >= RAM_BASE && a < RAM_BASE + RAM_BYTES;
@@ -103,7 +104,7 @@ module chip_fabric #(
     // ---------------- request arbitration ----------------
     logic [M-1:0]        inflight;          // a read or an MMIO access waits for its answer
     logic [M-1:0][2:0]   wsel;              // doubleword of a word read
-    logic [TW-1:0]       rr;
+    logic [MW-1:0]       rr;
     logic [M-1:0]        elig;
     logic [M-1:0][CB-1:0] tgt_ch;
     logic [M-1:0]        tgt_hbm;
@@ -121,16 +122,19 @@ module chip_fabric #(
     /* verilator lint_on UNUSEDSIGNAL */
 
     logic          sel_any;
-    logic [TW-1:0] sel;
+    logic [MW-1:0] sel;
     always_comb begin
         sel_any = 1'b0;
         sel     = rr;
         for (int i = int'(M) - 1; i >= 0; i--)
-            if (elig[TW'((32'(rr) + 32'(i)) % M)]) begin
+            if (elig[MW'((32'(rr) + 32'(i)) % M)]) begin
                 sel_any = 1'b1;
-                sel     = TW'((32'(rr) + 32'(i)) % M);
+                sel     = MW'((32'(rr) + 32'(i)) % M);
             end
     end
+
+    logic [NCH-1:0][MW-1:0] r_tag;           // answers come back only for this fabric's own tags
+    always_comb for (int c = 0; c < int'(NCH); c++) r_tag[c] = MW'(hbm_rsp_tag[c]);
 
     // format the selected request
     always_comb begin
@@ -138,7 +142,7 @@ module chip_fabric #(
         off     = m_addr[sel] - RAM_BASE;
         a_we    = m_we[sel];
         a_caddr = CAW'(off >> (6 + CB));
-        a_tag   = sel;
+        a_tag   = TW'(sel);
         if (m_line[sel]) begin
             a_data = m_wline[sel];
             a_mask = m_lmask[sel];
@@ -152,7 +156,7 @@ module chip_fabric #(
 
     // the MMIO request (registered; chip_periph answers with io_ack)
     logic          io_req_r;
-    logic [TW-1:0] io_tag;
+    logic [MW-1:0] io_tag;
     assign io_req = io_req_r;
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -170,14 +174,14 @@ module chip_fabric #(
         end else begin
             // answers
             for (int c = 0; c < int'(NCH); c++)
-                if (hbm_rsp_valid[c]) inflight[hbm_rsp_tag[c]] <= 1'b0;
+                if (hbm_rsp_valid[c]) inflight[r_tag[c]] <= 1'b0;
             if (io_ack) begin
                 inflight[io_tag] <= 1'b0;
                 io_req_r         <= 1'b0;
             end
             // the accepted request
             if (sel_any) begin
-                rr <= TW'((32'(sel) + 1) % M);
+                rr <= MW'((32'(sel) + 1) % M);
                 if (!tgt_hbm[sel]) begin
                     inflight[sel] <= 1'b1;
                     io_req_r <= 1'b1;
@@ -207,9 +211,9 @@ module chip_fabric #(
         if (io_ack) m_gnt[io_tag] = 1'b1;
         for (int c = 0; c < int'(NCH); c++)
             if (hbm_rsp_valid[c]) begin
-                m_gnt[hbm_rsp_tag[c]]   = 1'b1;
-                m_rline[hbm_rsp_tag[c]] = hbm_rsp_rdata[c];
-                m_rdata[hbm_rsp_tag[c]] = hbm_rsp_rdata[c][64 * 32'(wsel[hbm_rsp_tag[c]]) +: 64];
+                m_gnt[r_tag[c]]   = 1'b1;
+                m_rline[r_tag[c]] = hbm_rsp_rdata[c];
+                m_rdata[r_tag[c]] = hbm_rsp_rdata[c][64 * 32'(wsel[r_tag[c]]) +: 64];
             end
     end
 

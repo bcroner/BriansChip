@@ -11,6 +11,7 @@ with HBM.
 | GPU controller | per-group windows, 16 DMA channels (4 lanes each), done interrupts to the harts |
 | memory | 4 HBM3 stacks, 128 pseudo-channel ports, 32 GB (4 x 8 GB), interleaved by 64-byte line |
 | 3SAT accelerator | [BriansBonerCores](https://github.com/bcroner/BriansBonerCores) block for [getfactors](https://github.com/bcroner/getfactors): 4 small RV cores with 3SAT/2SAT instructions (loaded and started by the CPU), a 2-SAT edge DMA, a 512-bit 4,096-variable HBM clause streamer, and a hardware search engine (4,096-level decision stack, backtracking, UNSAT detection) |
+| PCIe endpoint | this chip as a device of a [BriansSupercompute](https://github.com/bcroner/BriansSupercompute) board (its spec section 9): the host reads and writes this chip's memory through the endpoint's BAR as a fabric master, and the two share a mailbox, with the host's word raising an interrupt here (`pcie_ep.sv`, registers at `0x2100_0000`, PLIC source 3) |
 | devices | boot ROM, CLINT timer, PLIC, 16550 UART, test status |
 | size | about 71 billion transistors; one reticle-limited die ([docs/ESTIMATES.md](docs/ESTIMATES.md)) |
 
@@ -73,8 +74,12 @@ cores read the CLINT's `mtime` as their `time` CSR. The CPU passes the
 official riscv-tests with HBM latencies from 1 to 300 cycles.
 
 The core is kept in step with [BriansRISCV](https://github.com/bcroner/BriansRISCV),
-which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a verbatim
-copy of its core files, plus this chip's own L1I, L1D, tile and cluster.
+which boots OpenSBI and Linux (SMP on 4 harts); `rtl/cpu` holds a
+copy of its core files but for one change, plus this chip's own L1I, L1D, tile
+and cluster. The change is in `rob_640.sv`: an interrupt waits while the oldest
+instruction's memory access is in flight. BriansRISCV's memory answers in the
+same cycle, so it never needed this; here an interrupted atomic was performed
+twice.
 
 **Fabric.** The CPU port and every DMA lane is a master with one transaction
 in flight, so 65 masters keep up to 65 requests in flight. HBM writes are
@@ -96,9 +101,10 @@ and copies results back. Each group's `done` raises an interrupt.
 | `0x0000_1000` | boot ROM (4 KB) |
 | `0x0010_0000` | test status (simulation, bring-up): `0x5555` pass, `(code << 16) \| 0x3333` fail |
 | `0x0200_0000` | CLINT: `msip` (+4 per hart), `mtimecmp` at `+0x4000` (+8 per hart), `mtime` at `+0xBFF8` |
-| `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU |
+| `0x0C00_0000` | PLIC (SiFive map; contexts 2h = hart h M mode, 2h+1 = S mode). Source 1: UART, source 2: GPU, source 3: PCIe endpoint |
 | `0x1000_0000` | UART: 16550A, byte registers at offsets 0-7 |
 | `0x2000_0000` | GPU controller registers (below) |
+| `0x2100_0000` | PCIe endpoint (below) |
 | `0x3000_2000` | BriansBonerCores 3SAT accelerator, 32-bit registers (below) |
 | `0x8000_0000` | HBM, 32 GB (cacheable) |
 | `0x100_0000_0000` | GPU group windows, 1 GB per group |
@@ -167,6 +173,35 @@ highest variable any of them uses. The engine keeps each decision and
 backtracks to the most recent one it has not flipped; it does not learn
 clauses, so hard formulas can take exponential time.
 
+
+## PCIe endpoint
+
+This chip as a device of a [BriansSupercompute](https://github.com/bcroner/BriansSupercompute)
+board, whose spec (section 9) makes BriansSupercompute the board's boot master
+and this package a PCIe endpoint on a Gen6 x16 link. `rtl/chip/pcie_ep.sv` has
+two sides:
+
+* **The link**, driven by the other package's root complex one doubleword at a
+  time, the request held until the endpoint answers. Addresses below the BAR
+  size are the BAR, a window on this chip's memory at `RAM_BASE`, which the
+  endpoint reaches as a fabric master (port 1) -- so the host reads and writes
+  this chip's HBM. The 256 bytes above the BAR are the endpoint's own
+  registers: `HOST_MBOX`, `EP_MBOX` and a status bit saying whether this chip
+  has answered.
+* **This chip's software**, through the registers at `0x2100_0000`:
+
+| offset | register |
+|---|---|
+| `0x00` | `HOST_MBOX`: the word the host left (read only here) |
+| `0x08` | `EP_MBOX`: this chip's answer; writing it clears the interrupt |
+| `0x10` | `STATUS`: bit 0 a host word is waiting, bit 1 the link is up, bit 2 a link access is in flight |
+| `0x18` | `COUNT`: doublewords the host has moved through the BAR |
+
+A host write to `HOST_MBOX` raises PLIC source 3, so the harts need not poll.
+`make pcie-ep-test` drives the link the way the root complex does and checks
+both directions through the BAR, the mailbox both ways, the interrupt and the
+count.
+
 ## Running a GPU program from the CPU
 
 `sw/gpu_demo.c`, in order:
@@ -188,7 +223,7 @@ Needs Verilator 5 (5.020, Ubuntu's, or newer), a RISC-V compiler (Ubuntu:
 make lint        # whole chip, all warnings (small configuration)
 make lint-full   # chip-level logic at full size: 256 groups, 128 HBM channels, 16 DMA channels
 make build       # simulator: 4 full cores, 2 groups of 32 units, 4 HBM channels, 2 DMA channels
-make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), boner_demo, boner_selftest, boner_stress, gpu_demo
+make sw          # hello (4 harts), smp_demo, irq_test (UART interrupt through the PLIC to M and S mode), irq_atomic (atomics and a ticket lock under timer interrupts), boner_demo, boner_selftest, boner_stress, gpu_demo
 make isa         # official riscv-tests: rv64ui um ua uc uf ud mi si (133 programs)
 make isa-vm      # the Sv39 virtual-memory riscv-tests: ui um ua uc uf ud (110 programs; slow)
 make pkg2-lint   # lint of the second package
@@ -204,19 +239,25 @@ job table `sw/gpu_demo.c` reads at `0x9000_0000`.
 
 **Linux.** The chip has the same memory map as BriansRISCV's cluster (CLINT,
 PLIC, 16550 UART, RAM at `0x8000_0000`), so the OpenSBI + Linux image that
-BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here unchanged. So far
-it has been run to early kernel init: OpenSBI comes up on all four harts and
-the kernel sets up memory, the SBI console, the timer and the scheduler
-(about 0.09 s of kernel time). A full boot
-has not been simulated yet: with an 8 KB L1D, no L2 and 100-cycle HBM, it
-needs several hundred million cycles, which is hours at this simulator's
-25,000 cycles per second. The command:
+BriansRISCV's `HARTS=4 sw/linux/build.sh` builds runs here. A copy, with the
+clock declared as 100 MHz, is in `sw/linux/`. One command boots it to a BusyBox shell, types a few
+commands and checks that the shell counts 4 processors:
 
 ```
-obj_dir/Vbrians_chip +bin=fw_payload.bin@0x80000000 +maxcycles=2000000000 +stall=0 +verbose \
-    '+input_after= # ' '+input=cat /proc/interrupts\n' +exit_on=TEXT
+make linux                    # start, or go on from the last checkpoint
+sw/linux/boot.sh --status     # how far it is, from another terminal
 ```
 
+It takes hours: BriansRISCV needs 65 million cycles with ideal memory, and with
+an 8 KB L1D, no L2 and 100-cycle HBM this chip needs several times that, at
+about 29,000 cycles per second on an Apple M5. Every 20 million cycles the whole
+machine is saved to `linux-run/`; Ctrl-C saves too, and the same command goes
+on from there, cycle for cycle. So far it has been run until Linux has all four harts up; a
+full boot has not been completed yet.
+
+`make linux` uses its own simulator (`make boot-sim`: the same chip with 4 units
+per GPU group). In it `+save=FILE [+save_every=N]` and `+restore=FILE` work with
+any program; the options are listed in `tb/tb_chip.cpp`.
 `+bin` loads a raw image, `+input` types into the UART once `+input_after`
 has appeared, `+exit_on` ends the run when the console prints TEXT, and
 `+stall=0` turns off the no-progress check (an idle kernel waits in WFI).
@@ -227,7 +268,7 @@ Results (`+hbmlat=100`):
 |---|---|
 | riscv-tests rv64ui, um, ua, uc, uf, ud, mi, si (133 programs) | all pass |
 | Sv39 riscv-tests ui, um, ua, uc, uf, ud (110 programs) | all pass |
-| hello and smp_demo on 4 harts; irq_test | pass |
+| hello and smp_demo on 4 harts; irq_test; irq_atomic | pass |
 | boner_demo: 2-SAT edge DMA, 4 cores loaded and run from the CPU, HBM clause stream propagation and contradiction, CDCL SAT and UNSAT | pass |
 | boner_selftest; boner_stress (`+hbmlat=` 1, 7, 100, 300) | pass |
 | gpu_demo: 2 groups, each a 64-bit adder of 2,887 gates (12,372 configuration words by DMA) | both sums correct; window read matches the DMA copy; done interrupt and MEIP seen |
