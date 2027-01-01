@@ -16,9 +16,9 @@
   }
  },
  "paths_ps": {
-  "BWGFGPU rasteriser": 1918.44,
-  "BWGFGPU shader core": 1763.81,
-  "BWGFGPU ray tracing unit": 2235.84,
+  "BWGFGPU rasteriser": 1940.0,
+  "BWGFGPU shader core": 1772.0,
+  "BWGFGPU ray tracing unit": 1679.0,
   "BriansOmnibus vector unit": 1128.14,
   "BriansOmnibus floating point": 1240.79,
   "BriansOmnibus core": 2157.0,
@@ -70,5 +70,10 @@
    "drawing",
    0.005833691385529386
   ]
- ]
+ ],
+ "routed_ps": {
+  "BWGFGPU shader core": 2329.0,
+  "BWGFGPU rasteriser": 2568.0,
+  "BWGFGPU ray tracing unit": 2618.0
+ }
 }

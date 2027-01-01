@@ -25,23 +25,24 @@ themselves would fit in about 2 mm2.
 
 The slowest path in each block, which sets the highest clock the block can run at as written.
 
-| Block | Slowest path, ASAP7 | Highest clock, N2 |
-|---|---|---|
-| BriansOmnibus interrupt controller | 3.1 ns | 487 MHz |
-| BWGFGPU ray tracing unit | 2.2 ns | 671 MHz |
-| BriansOmnibus core | 2.2 ns | 695 MHz |
-| BWGFGPU rasteriser | 1.9 ns | 782 MHz |
-| BWGFGPU shader core | 1.8 ns | 850 MHz |
-| BriansOmnibus floating point | 1.2 ns | 1,209 MHz |
-| BriansOmnibus vector unit | 1.1 ns | 1,330 MHz |
-| Links between dies | 0.5 ns | 2,925 MHz |
+| Block | Cells only, ASAP7 | Placed and routed | Highest clock, N2 |
+|---|---|---|---|
+| BriansOmnibus interrupt controller | 3.08 ns | not done | 487 MHz at most |
+| BWGFGPU ray tracing unit | 1.68 ns | 2.62 ns | 573 MHz |
+| BWGFGPU rasteriser | 1.94 ns | 2.57 ns | 584 MHz |
+| BWGFGPU shader core | 1.77 ns | 2.33 ns | 644 MHz |
+| BriansOmnibus core | 2.16 ns | not done | 695 MHz at most |
+| BriansOmnibus floating point | 1.24 ns | not done | 1,209 MHz at most |
+| BriansOmnibus vector unit | 1.13 ns | not done | 1,330 MHz at most |
+| Links between dies | 0.51 ns | not done | 2,925 MHz at most |
 
 A 2560 x 1600 screen at 120 Hz needs 541 MHz, which is 2.77 ns on ASAP7 at the middle speed-up.
-Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it.**
+Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it, wires included.**
 BriansOmnibus could not share that clock as written: BriansOmnibus interrupt controller (3.1 ns).
-These are cell delays only: no wires, no clock skew, no memories, nothing placed or routed, so real paths are longer.
-Multipliers are mapped in place, so a path through one is counted whole. BWGFGPU's rasteriser, shader cores and ray
-tracer now divide and multiply over several clocks (`make timing` in bcroner/BWGFGPU checks every block against 2.7 ns).
+BWGFGPU's three large blocks were placed and globally routed by themselves with OpenROAD (`make pnr` in bcroner/BWGFGPU,
+and its docs/TIMING.md for what that leaves out: detailed routing of those blocks, the wires between blocks, a slow corner).
+The slowest has 6% to spare. Placing them cost 0.5 to 0.9 ns over cell delays alone, so the BriansOmnibus figures,
+still cells only, will grow by as much when it is placed.
 BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to
 optimise, so their size is an upper bound and their delays mean nothing.
 

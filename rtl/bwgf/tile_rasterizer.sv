@@ -65,7 +65,7 @@ module tile_rasterizer (
     typedef enum logic [5:0] {
         IDLE, DRAW_DIV, CLR_Z, CLR_C, CLR_S, CLR_R, INST_RD_REQ, INST_RD_LATCH, INST_RD_CAP,
         V_RD_REQ, V_RD_LATCH, V_RD_CAP, TRI_WINV, TRI_EDGES, TRI_AREA, TRI_BASE, TRI_CONST, TRI_T0, TRI_SX, TRI_SY,
-        SPAN_INIT, SPAN_WALK, SPAN_WAIT, TILE_ROW, TILE_WAIT_SHADE,
+        SPAN_INIT, SPAN_WALK, SPAN_WAIT, TILE_LOD, TILE_ROW, TILE_WAIT_SHADE,
         Z_READ, Z_LATCH, Z_TEST, C_LATCH, C_CAP, S_CAP, BLEND, COLOR_WRITE, Z_WRITE, NEXT_LANE,
         STEP_A, STEP_B, STEP_C, STEP_LINE, NEXT_TRI, FINISH
     } state_t;
@@ -174,16 +174,19 @@ module tile_rasterizer (
     // 24 sequential multipliers, used in five rounds per triangle
     logic                  mul_start;
     logic [NK*3-1:0]       mul_busy;
-    logic signed [CW:0]    mul_a [0:NK-1][0:2];
-    logic signed [PWW-1:0] mul_b [0:NK-1][0:2];
+    logic signed [CW:0]    mul_a [0:NK-1][0:2], mul_aq [0:NK-1][0:2];   // chosen by the state; a clock later, at the multiplier
+    logic signed [PWW-1:0] mul_b [0:NK-1][0:2], mul_bq [0:NK-1][0:2];
     logic [TW-1:0]         mul_p [0:NK-1][0:2];
     for (genvar k = 0; k < NK; k++) begin : gen_mk
         for (genvar j = 0; j < 3; j++) begin : gen_mj
-            bwgf_seq_mul #(.AW(CW + 1), .BW(PWW), .PW(TW)) u_mul (.clk, .rst_n, .start(mul_start), .a(mul_a[k][j]), .b(mul_b[k][j]),
+            bwgf_seq_mul #(.AW(CW + 1), .BW(PWW), .PW(TW)) u_mul (.clk, .rst_n, .start(mul_start), .a(mul_aq[k][j]), .b(mul_bq[k][j]),
                                                                  .busy(mul_busy[k*3+j]), .p(mul_p[k][j]));
         end
     end
     wire mul_done = !mul_start && (mul_busy == '0);
+    always_ff @(posedge clk) for (int k = 0; k < NK; k++) for (int j = 0; j < 3; j++) begin
+        mul_aq[k][j] <= mul_a[k][j]; mul_bq[k][j] <= mul_b[k][j];    // a multiplier takes them a clock after start
+    end
 
     always_comb begin
         for (int k = 0; k < NK; k++) for (int j = 0; j < 3; j++) begin
@@ -212,16 +215,23 @@ module tile_rasterizer (
     end
 
     // ---------------- per span: one lane per clock ----------------
+    // Two steps per lane, with registers between. The first finds coverage and which weights count, and
+    // adds the step down to the sums; the second, a clock later, adds the three weighted sums, starts the
+    // lane's dividers and records the lane. In one step this was the slowest path left in the block.
     logic [3:0]  li;                        // lane being evaluated; lane 8 only feeds the mip level
     logic        any;
     logic [2:0]  first;                     // first covered lane
     logic [5:0]  wait_cnt;
     logic [3:0]  w_cov;
     logic [2:0]  w_pos, w_posd;
+    logic        s_walk;                    // the second step has a lane: s_li
+    logic [3:0]  s_li, s_cov;
+    logic [2:0]  s_pos, s_posd;
+    logic signed [PWW-1:0] wabs [0:2], s_wabs [0:2];
+    logic [TW-1:0] s_t [0:NK-1][0:2], s_td [0:NK-1][0:2];
     logic [TW-1:0] w_num [0:NK-1], w_numd [0:NK-1];
     logic [PWW+1:0] w_denz;
     always_comb begin
-        automatic logic signed [PWW-1:0] wabs [0:2];
         w_cov = 4'hF;
         for (int e = 0; e < 3; e++) begin
             // a sample exactly on an edge belongs to one side only
@@ -240,18 +250,27 @@ module tile_rasterizer (
             w_pos[j]  = wabs[j] > 0;
             w_posd[j] = ccw ? (dn > 0) : (dn < 0);
         end
-        w_denz = (w_pos[0] ? (PWW+2)'(wabs[0]) : '0) + (w_pos[1] ? (PWW+2)'(wabs[1]) : '0) + (w_pos[2] ? (PWW+2)'(wabs[2]) : '0);
+        w_denz = (s_pos[0] ? (PWW+2)'(s_wabs[0]) : '0) + (s_pos[1] ? (PWW+2)'(s_wabs[1]) : '0) + (s_pos[2] ? (PWW+2)'(s_wabs[2]) : '0);
         for (int k = 0; k < NK; k++) begin
-            w_num[k]  = (w_pos[0] ? t_cur[k][0] : '0) + (w_pos[1] ? t_cur[k][1] : '0) + (w_pos[2] ? t_cur[k][2] : '0);
-            w_numd[k] = (w_posd[0] ? t_cur[k][0] + TW'(t_sy[k][0]) : '0) + (w_posd[1] ? t_cur[k][1] + TW'(t_sy[k][1]) : '0)
-                      + (w_posd[2] ? t_cur[k][2] + TW'(t_sy[k][2]) : '0);
+            w_num[k]  = (s_pos[0] ? s_t[k][0] : '0) + (s_pos[1] ? s_t[k][1] : '0) + (s_pos[2] ? s_t[k][2] : '0);
+            w_numd[k] = (s_posd[0] ? s_td[k][0] : '0) + (s_posd[1] ? s_td[k][1] : '0) + (s_posd[2] ? s_td[k][2] : '0);
+        end
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) s_walk <= 1'b0; else s_walk <= (state == SPAN_WALK);
+    end
+    always_ff @(posedge clk) begin
+        s_li <= li; s_cov <= w_cov; s_pos <= w_pos; s_posd <= w_posd;
+        for (int j = 0; j < 3; j++) s_wabs[j] <= wabs[j];
+        for (int k = 0; k < NK; k++) for (int j = 0; j < 3; j++) begin
+            s_t[k][j] <= t_cur[k][j]; s_td[k][j] <= t_cur[k][j] + TW'(t_sy[k][j]);
         end
     end
 
     // The dividers of each lane: four colour channels and depth; u and v, also for the lane past the
     // end and for the pixel below the first covered one, which only the mip level needs
-    wire         walking = (state == SPAN_WALK);
-    wire         lane_go = walking && (w_cov != 4'd0);
+    wire         walking = s_walk;
+    wire         lane_go = walking && (s_cov != 4'd0);
     wire         down_go = lane_go && !any;
     logic [7:0]  q_col [0:7][0:3];
     logic [15:0] q_z   [0:7];
@@ -260,14 +279,14 @@ module tile_rasterizer (
     logic        den0_d;
     logic [7:0]  denz0;
     for (genvar i = 0; i < 8; i++) begin : gen_lane
-        wire go = lane_go && (li == 4'(i));
+        wire go = lane_go && (s_li == 4'(i));
         for (genvar c = 0; c < 4; c++) begin : gen_ch
             bwgf_seq_divu #(.NW(TW), .QW(8)) u_col (.clk, .rst_n, .start(go), .num(w_num[2+c]), .den(w_num[0]), .quot(q_col[i][c]));
         end
         bwgf_seq_divu #(.NW(64), .QW(16)) u_z (.clk, .rst_n, .start(go), .num(w_num[1][63:0]), .den({{(62-PWW){1'b0}}, w_denz}), .quot(q_z[i]));
     end
     for (genvar i = 0; i < 9; i++) begin : gen_uv
-        wire go = walking && shade && (li == 4'(i));
+        wire go = walking && shade && (s_li == 4'(i));
         bwgf_seq_divu #(.NW(TW), .QW(24)) u_u (.clk, .rst_n, .start(go), .num(w_num[6]), .den(w_num[0]), .quot(q_u[i]));
         bwgf_seq_divu #(.NW(TW), .QW(24)) u_v (.clk, .rst_n, .start(go), .num(w_num[7]), .den(w_num[0]), .quot(q_v[i]));
     end
@@ -279,6 +298,7 @@ module tile_rasterizer (
         return den0[i] ? {8'd0, vv_q16[0], 8'd0, vu_q16[0]} : {8'd0, q_v[i], 8'd0, q_u[i]};
     endfunction
     wire [63:0] uv_down = den0_d ? {8'd0, vv_q16[0], 8'd0, vu_q16[0]} : {8'd0, q_vd, 8'd0, q_ud};
+    logic [2:0] span_lod_q;                 // held for TILE_ROW: the three quotients to a level is a clock's work
     wire [2:0]  span_lod = calc_lod(uv_of({1'b0, first}), uv_of({1'b0, first} + 4'd1), uv_down);   // one mip level per span
 
     // ---------------- stepping the sums from span to span ----------------
@@ -442,14 +462,13 @@ module tile_rasterizer (
                 SPAN_WALK: begin
                     for (int k = 0; k < NK; k++) for (int j = 0; j < 3; j++) t_cur[k][j] <= t_cur[k][j] + TW'(t_sx[k][j]);
                     for (int e = 0; e < 3; e++) pw_cur[e] <= pw_cur[e] + (to_b(ea[e]) <<< 2);
-                    if (!li[3]) begin lane_cov[li[2:0]] <= w_cov; denz0[li[2:0]] <= (w_denz == '0); end
-                    den0[li] <= (w_num[0] == '0);
-                    if (down_go) begin any <= 1'b1; first <= li[2:0]; den0_d <= (w_numd[0] == '0); end
                     li <= li + 4'd1;
                     if (li == (shade ? 4'd8 : 4'd7)) begin wait_cnt <= shade ? 6'd24 : 6'd16; state <= SPAN_WAIT; end
                 end
-                SPAN_WAIT: if (!any || wait_cnt == 6'd0) state <= TILE_ROW; else wait_cnt <= wait_cnt - 6'd1;
+                SPAN_WAIT: if (s_walk) ;                               // the last lane is in its second step
+                    else if (!any || wait_cnt == 6'd0) state <= TILE_LOD; else wait_cnt <= wait_cnt - 6'd1;
 
+                TILE_LOD: begin span_lod_q <= span_lod; state <= TILE_ROW; end
                 TILE_ROW: begin
                     tile_base_x <= tx; tile_base_y <= ty + 16'(ry);
                     for (int i = 0; i < 8; i++) begin
@@ -459,7 +478,7 @@ module tile_rasterizer (
                         lane_z[i]         <= !hit ? 16'hFFFF : denz0[i] ? vz[0] : q_z[i];
                         lane_col[i]       <= hit ? col : 32'd0;
                         tile_lane_vcol[i] <= hit ? col : 32'd0;
-                        tile_lane_uv[i]   <= (hit && shade) ? {span_lod, 5'd0, uv[55:32], uv[31:0]} : 64'd0;
+                        tile_lane_uv[i]   <= (hit && shade) ? {span_lod_q, 5'd0, uv[55:32], uv[31:0]} : 64'd0;
                     end
                     if (!any) begin lx <= 3'd7; state <= NEXT_LANE; end
                     else begin lx <= 3'd0; tile_disp_req <= shade; state <= shade ? TILE_WAIT_SHADE : Z_READ; end
@@ -534,6 +553,12 @@ module tile_rasterizer (
                 FINISH: begin done <= 1; state <= IDLE; end
                 default: state <= IDLE;
             endcase
+            // the second step of a lane, a clock after SPAN_WALK looked at it
+            if (s_walk) begin
+                if (!s_li[3]) begin lane_cov[s_li[2:0]] <= s_cov; denz0[s_li[2:0]] <= (w_denz == '0); end
+                den0[s_li] <= (w_num[0] == '0);
+                if (down_go) begin any <= 1'b1; first <= s_li[2:0]; den0_d <= (w_numd[0] == '0); end
+            end
         end
     end
 endmodule

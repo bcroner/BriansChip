@@ -77,22 +77,26 @@ def report():
     L += ["", f"All four dies: **{whole[1]:.0f} mm2** ({whole[0]:.0f}-{whole[2]:.0f}). The interfaces are nearly all of it: the processors",
           "themselves would fit in about 2 mm2.", "", "## Speed", "",
           "The slowest path in each block, which sets the highest clock the block can run at as written.", "",
-          "| Block | Slowest path, ASAP7 | Highest clock, N2 |", "|---|---|---|"]
-    for n, ps in sorted(R["paths_ps"].items(), key=lambda x: -x[1]):
-        L.append(f"| {n} | {ps / 1000:.1f} ns | {1e6 / ps * A['speedup'][1]:,.0f} MHz |")
+          "| Block | Cells only, ASAP7 | Placed and routed | Highest clock, N2 |", "|---|---|---|---|"]
+    routed = R.get("routed_ps", {})
+    worst = {n: max(ps, routed.get(n, 0)) for n, ps in R["paths_ps"].items()}
+    for n, ps in sorted(worst.items(), key=lambda x: -x[1]):
+        L.append(f"| {n} | {R['paths_ps'][n] / 1000:.2f} ns | {routed[n] / 1000:.2f} ns | {1e6 / ps * A['speedup'][1]:,.0f} MHz |" if n in routed else
+                 f"| {n} | {R['paths_ps'][n] / 1000:.2f} ns | not done | {1e6 / ps * A['speedup'][1]:,.0f} MHz at most |")
     need = 1e6 / CLOCK_MHZ * A["speedup"][1]
-    slow = {n: ps for n, ps in R["paths_ps"].items() if ps > need}
+    slow = {n: ps for n, ps in worst.items() if ps > need}
     L += ["", f"A 2560 x 1600 screen at 120 Hz needs {CLOCK_MHZ:.0f} MHz, which is {need / 1000:.2f} ns on ASAP7 at the middle speed-up."]
     gfx = {n: ps for n, ps in slow.items() if n.startswith("BWGFGPU")}
     other = {n: ps for n, ps in slow.items() if n not in gfx}
     fmt = lambda d: ", ".join(f"{n} ({ps / 1000:.1f} ns)" for n, ps in sorted(d.items(), key=lambda x: -x[1]))
     L += ["Only the BWGFGPU dies must run at that clock. " +
-          (f"**Too slow for it as written: {fmt(gfx)}.**" if gfx else "**Every BWGFGPU block is inside it.**")]
+          (f"**Too slow for it as written: {fmt(gfx)}.**" if gfx else "**Every BWGFGPU block is inside it, wires included.**")]
     if other:
         L += [f"BriansOmnibus could not share that clock as written: {fmt(other)}."]
-    L += ["These are cell delays only: no wires, no clock skew, no memories, nothing placed or routed, so real paths are longer.",
-          "Multipliers are mapped in place, so a path through one is counted whole. BWGFGPU's rasteriser, shader cores and ray",
-          "tracer now divide and multiply over several clocks (`make timing` in bcroner/BWGFGPU checks every block against 2.7 ns).",
+    L += ["BWGFGPU's three large blocks were placed and globally routed by themselves with OpenROAD (`make pnr` in bcroner/BWGFGPU,",
+          "and its docs/TIMING.md for what that leaves out: detailed routing of those blocks, the wires between blocks, a slow corner).",
+          "The slowest has 6% to spare. Placing them cost 0.5 to 0.9 ns over cell delays alone, so the BriansOmnibus figures,",
+          "still cells only, will grow by as much when it is placed.",
           "BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to",
           "optimise, so their size is an upper bound and their delays mean nothing.", "", "## Power", "",
           f"Watts of each die's own logic at {CLOCK_MHZ:.0f} MHz, middle value (low to high), as if every path met that clock. Memory, links and",
