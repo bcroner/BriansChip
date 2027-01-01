@@ -7,6 +7,7 @@ module omnibus_quad_cluster #(
     parameter logic [63:0] RESET_PC = 64'h0000_0000_8000_0000,
     parameter logic [63:0] RAM_BYTES = 64'h0000_0000_8000_0000,
     parameter logic [63:0] HART_BASE = 64'd0,
+    parameter int PAW = 32,
     parameter int          HARTS    = 4              // 1 to 4; fewer only makes simulation faster
 )(
     input  logic         clk,
@@ -82,7 +83,7 @@ module omnibus_quad_cluster #(
         for (c = 0; c < HARTS; c = c + 1) begin : gen_cores
             logic [255:0] unused_vec;
             logic [4:0]   unused_flags;
-            omnibus_rv64_cpu #(.HART_ID(HART_BASE + 64'(c)), .RESET_PC(RESET_PC), .RAM_BYTES(RAM_BYTES)) u_core (
+            omnibus_rv64_cpu #(.HART_ID(HART_BASE + 64'(c)), .RESET_PC(RESET_PC), .RAM_BYTES(RAM_BYTES), .PAW(PAW)) u_core (
                 .clk(clk), .rst_n(rst_n),
                 .bus_req(b_req[c]), .bus_kind(b_kind[c*3 +: 3]), .bus_addr(b_addr[c*64 +: 64]),
                 .bus_size(b_size[c*2 +: 2]), .bus_amo(b_amo[c*5 +: 5]),

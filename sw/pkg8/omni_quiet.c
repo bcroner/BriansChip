@@ -8,6 +8,7 @@ static uint64_t far_page_table(void) {
     *word = 0x1234567890ABCDEFull;
     root[5] = (0x440000000ull >> 12) << 10 | 0xC7;                              // 1 GB page: V R W A D, at 0x1_4000_0000
     uint64_t v;
+    __asm__ volatile("csrw pmpaddr0, %0\n csrw pmpcfg0, %1" :: "r"(~0ull), "r"(0x0Full));      // S mode may use all memory
     __asm__ volatile("sfence.vma\n csrw satp, %1\n sfence.vma\n csrs mstatus, %2\n"      // MPRV with MPP = S: loads are translated
                      "ld %0, 0(%3)\n csrc mstatus, %2\n csrw satp, zero\n sfence.vma"
                      : "=&r"(v) : "r"(8ull << 60 | 0x400000000ull >> 12), "r"(1ull << 17 | 1ull << 11), "r"(0x140000100ull) : "memory");

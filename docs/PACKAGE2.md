@@ -109,10 +109,10 @@ itself ends in one of those two.
 
 | Folder | From | Changes |
 |---|---|---|
-| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `pipelined-fpu`, 03c343b (floating point, supervisor mode, virtual memory) | memory above 2 GB, for page tables too, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
-| `rtl/bwgf/` | bcroner/BWGFGPU, branch `finish-v1.7`, f88bc9e | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
+| `rtl/omnibus/` | bcroner/BriansOmnibus, branch `omnibus-linux-pmp-timing`, f0b8bb0 (floating point, supervisor mode, virtual memory, memory protection, shorter paths) | physical addresses of 48 bits in its small TLBs, caches and memory protection (`PAW`), so memory above 4 GB and other dies can be reached, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
+| `rtl/bwgf/` | bcroner/BWGFGPU, branch `multi-cycle-raster`, 6cec739 (divides and multiplies over several clocks) | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
 
-Both come from their newest working branches. BWGFGPU does not compile on `main`.
+Both come from their newest working branches.
 
 ## Test
 
@@ -184,3 +184,7 @@ It runs with fast, slow and uneven memory, and with package links of 3, 20 and 6
 | BriansOmnibus's new page-table walker accepted tables only in the first 2 GB of memory | Merging a newer core means looking for every place that assumed the old memory size, not only the ones that conflict. |
 | Simulation passed at any clock we liked | It says nothing about speed. Synthesis found a path 100 times too slow on its first run; do it as soon as the RTL works. |
 | Both repositories use the same module names | Simulating each package as its own model and joining them at the link avoids the clash, and matches how the hardware is split. |
+| The newest BriansOmnibus ends physical addresses at 4 GB in three new blocks; our dies have 32 GB and reach other dies above that | A merge with no conflicts can still be wrong. The three blocks took a width parameter; nothing would have failed until a program used high memory. |
+| The newest BriansOmnibus enforces memory protection, and our test turned on paging without allowing supervisor mode any memory | That is the standard's rule and the old core did not check it. A test that passes on a core that checks less proves less. |
+| The first size estimate left wide multipliers out of the paths | It made the shader cores look faster than they were. Multipliers are now mapped in place. |
+| A wait for a finished test read the result file of the run before | Delete or rename result files before starting the run that will write them. |

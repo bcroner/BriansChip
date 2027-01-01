@@ -1,5 +1,6 @@
-"""Map each distinct module of a die to ASAP7 cells. Wide multipliers and dividers and large
-memories are taken out first: map_arith.py maps the arithmetic, collect.py counts the memories.
+"""Map each distinct module of a die to ASAP7 cells. Multipliers stay in, so a path through one is
+measured whole. Wide single-cycle dividers and large memories are taken out first: map_arith.py maps
+the dividers, collect.py counts the memories.
 Runs in the work folder that run.sh makes."""
 import json,re,subprocess,sys,collections,os,time
 Y=os.environ.get('YOSYS','oss/oss-cad-suite/bin/yosys')
@@ -33,20 +34,18 @@ write_rtlil -selected {f}.il
 design -reset
 read_rtlil {f}.il
 opt_expr -mux_undef; wreduce; peepopt; opt -full; wreduce; opt
-select -set bigmul t:$mul r:A_WIDTH>=24 %i
 select -set bigdiv t:$div t:$mod %u r:A_WIDTH>=24 %i r:B_WIDTH>=5 %i
 select -set bigmem t:$mem_v2 r:SIZE>=100 %i
 write_json {f}.pre.json
-chtype -set BIGMUL @bigmul
 chtype -set BIGDIV @bigdiv
 chtype -set BIGMEM @bigmem
-memory_map; opt -fast; alumacc; opt -fast; techmap; opt -fast
+memory_map; opt -fast; booth; alumacc; opt -fast; techmap -map +/choices/kogge-stone.v; techmap; opt -fast
 dfflegalize -cell $_DFF_P_ x -cell $_DFFSR_PNN_ x -cell $_DLATCH_P_ x
 opt -fast
 stat
 dfflibmap {LIBS}
 opt_clean
-abc -D 1000 {LIBS} -script "{ABC}"
+abc -D 2500 {LIBS} -script "{ABC}"
 opt_clean
 tee -o {f}.stat stat {LIBS}
 '''
@@ -65,7 +64,7 @@ tee -o {f}.stat stat {LIBS}
     big=collections.Counter(); mems=[]
     for x in (pre.get(m,{}).get('cells') or {}).values():
         p=x['parameters']; g=lambda k:int(p[k],2)
-        if x['type'] in('$mul','$div','$mod') and g('A_WIDTH')>=24 and (x['type']=='$mul' or g('B_WIDTH')>=5): big[f"{x['type'][1:]} {g('A_WIDTH')} {g('B_WIDTH')} {g('Y_WIDTH')} {g('A_SIGNED')}"]+=1
+        if x['type'] in('$div','$mod') and g('A_WIDTH')>=24 and g('B_WIDTH')>=5: big[f"{x['type'][1:]} {g('A_WIDTH')} {g('B_WIDTH')} {g('Y_WIDTH')} {g('A_SIGNED')}"]+=1
         if x['type']=='$mem_v2' and g('SIZE')>=100: mems.append([p['MEMID'],g('SIZE'),g('WIDTH'),g('RD_PORTS'),g('WR_PORTS')])
     res[key]=dict(n=n,rc=rc,area=float(a[-1]) if a else None,seq=float(sq[-1]) if sq else 0,delay_ps=float(d[-1]) if d else None,big=dict(big),mems=mems)
     print(key,f"x{n}",res[key]['area'],'um2',res[key]['delay_ps'],'ps',dict(big.most_common(4)),mems,f"rc={rc} {time.time()-t:.0f}s",flush=True)

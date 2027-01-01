@@ -22,7 +22,7 @@ def cells(stat):
             data += int(m[1]) * cap[m[2]]; clock += int(m[1]) * clk.get(m[2], 0.0)
     return data, clock
 
-arith = json.load(open("out/arith.json"))
+arith = json.load(open("out/arith.json")) if os.path.exists("out/arith.json") else {}
 def one(name):
     t = collections.Counter(); path = {}; ras = 0.0
     for k, x in json.load(open(f"out/{name}.json")).items():
@@ -68,7 +68,9 @@ res = dict(
     paths_ps={"BWGFGPU rasteriser": P["gfx"]["tile_rasterizer"], "BWGFGPU shader core": P["gfx"]["bwgf_shader_core"],
               "BWGFGPU ray tracing unit": P["gfx"]["bvh_rt_unit"], "BriansOmnibus vector unit": P["omni"]["omnibus_vector_unit"],
               "BriansOmnibus floating point": P["omni"]["omnibus_fpu"], "BriansOmnibus core": P["omni"]["omnibus_rv64_cpu"],
+              "BriansOmnibus interrupt controller": P["omni"]["omnibus_plic"],
               "Links between dies": max(P["omni"]["pkg_router"], P["omni"]["pkg_fifo"], P["omni"]["chip_fabric"])},
+    all_paths_ps={d: dict(sorted(p.items(), key=lambda kv: -kv[1])[:8]) for d, p in P.items()},
     raster_dividers=dies["gfx"]["div96"], raster_share=dies["gfx"]["div96_um2"] / dies["gfx"]["cell_um2"], activity=[])
 if os.path.exists("cov_gfx.dat"):
     c, g = activity("cov_cpu.dat"), activity("cov_gfx.dat")

@@ -80,15 +80,21 @@ def report():
           "| Block | Slowest path, ASAP7 | Highest clock, N2 |", "|---|---|---|"]
     for n, ps in sorted(R["paths_ps"].items(), key=lambda x: -x[1]):
         L.append(f"| {n} | {ps / 1000:.1f} ns | {1e6 / ps * A['speedup'][1]:,.0f} MHz |")
-    ras = R["paths_ps"]["BWGFGPU rasteriser"]
-    L += ["", f"**BWGFGPU cannot run at a useful clock yet.** Its rasteriser does 96-bit divisions in one cycle, {R['raster_dividers']} of them, and each",
-          f"takes {ras / 1000:.0f} ns. The whole GPU, screen output included, shares that clock: about {1e6 / ras * A['speedup'][1]:.0f} MHz, where a 2560 x 1600 screen at",
-          f"120 Hz needs {CLOCK_MHZ:.0f} MHz. The dividers are also {R['raster_share'] * 100:.0f}% of the GPU's logic area. Dividing over many cycles fixes",
-          "both. Next come its shader cores and BriansOmnibus's vector unit. BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not",
-          "here: three of its blocks were too large to optimise, so their size is an upper bound and their delays mean nothing.", "", "## Power", "",
+    need = 1e6 / CLOCK_MHZ * A["speedup"][1]
+    slow = {n: ps for n, ps in R["paths_ps"].items() if ps > need}
+    L += ["", f"A 2560 x 1600 screen at 120 Hz needs {CLOCK_MHZ:.0f} MHz, which is {need / 1000:.2f} ns on ASAP7 at the middle speed-up."]
+    if slow:
+        L += ["**Too slow for that as written: " + ", ".join(f"{n} ({ps / 1000:.1f} ns)" for n, ps in sorted(slow.items(), key=lambda x: -x[1])) + ".**"]
+    else:
+        L += ["**Every block measured here is inside it.**"]
+    L += ["These are cell delays only: no wires, no clock skew, no memories, nothing placed or routed, so real paths are longer.",
+          "Multipliers are mapped in place, so a path through one is counted whole. BWGFGPU's rasteriser, shader cores and ray",
+          "tracer now divide and multiply over several clocks (`make timing` in bcroner/BWGFGPU checks every block against 2.7 ns).",
+          "BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to",
+          "optimise, so their size is an upper bound and their delays mean nothing.", "", "## Power", "",
           f"Watts of each die's own logic at {CLOCK_MHZ:.0f} MHz, middle value (low to high), as if every path met that clock. Memory, links and",
           "screen output come on top. The activity was counted over 20,000 cycles of `make pkg8`, with a small test scene; switching that comes",
-          "and goes within one cycle is not counted, and the rasteriser's long paths would have a lot of it.", "",
+          "and goes within one cycle is not counted.", "",
           "| Die | Doing | Toggles per signal per cycle | Logic | Clock | Leakage | Total |", "|---|---|---|---|---|---|---|"]
     for die, what, act in R["activity"]:
         r = [power(die, i, act) for i in range(3)]

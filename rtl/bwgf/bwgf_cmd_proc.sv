@@ -20,7 +20,7 @@ module bwgf_cmd_proc #(
     output logic [17:0] mesh_vbo_addr, output logic [15:0] mesh_tri_count, input logic rast_done,
     // shader cores
     output logic icache_we, output logic [9:0] icache_waddr, output logic [63:0] icache_wdata,
-    output logic wave_start, output logic [9:0] wave_entry_pc, output logic [3:0] wave_count, input logic [7:0] active_cores, input logic wave_done, input logic wave_fault, input logic [31:0] wave_out_lo,
+    output logic wave_start, output logic [9:0] wave_entry_pc, output logic [3:0] wave_count, output logic wave_compute, output logic [47:0] wave_grid, input logic [7:0] active_cores, input logic wave_done, input logic wave_fault, input logic [31:0] wave_out_lo,
     // render target and window
     output logic [63:0] fb_base_addr, output logic [15:0] fb_width, output logic [15:0] fb_height,
     output logic [15:0] win_x, output logic [15:0] win_y, output logic [15:0] render_w, output logic [15:0] render_h, input logic fb_idle,
@@ -68,13 +68,13 @@ module bwgf_cmd_proc #(
         case (op)
             8'h00, 8'h01, 8'h05, 8'h08, 8'h0A:        return 8'd0;
             8'h02, 8'h03, 8'h04, 8'h06, 8'h07, 8'h0B: return 8'd2;
-            8'h09:                                    return 8'd1;
+            8'h09, 8'h0C:                             return 8'd1;
             default:                                  return 8'hFF;
         endcase
     endfunction
 
     wire unit_done = (cmd_op == 8'h02 && igdc_done) || (cmd_op == 8'h05 && ddg_done) || ((cmd_op == 8'h06 || cmd_op == 8'h0A) && rast_done) ||
-                     (cmd_op == 8'h07 && rt_done) || (cmd_op == 8'h08 && wave_done);
+                     (cmd_op == 8'h07 && rt_done) || ((cmd_op == 8'h08 || cmd_op == 8'h0C) && wave_done);
 
     always_ff @(posedge clk or negedge rst_n)
         if (!rst_n) perf_cycles <= 32'd0;
@@ -116,7 +116,7 @@ module bwgf_cmd_proc #(
             igdc_mode <= 0; igdc_src_addr <= 0; igdc_dst_sram <= 0; igdc_comp_len <= 0; igdc_mmio_src <= 0; igdc_mmio_dst <= 0; igdc_mmio_len <= 0; igdc_mmio_pend <= 0; igdc_mmio_run <= 0;
             ddg_mode <= 0; ddg_count <= 0; ddg_arg0 <= 0; ddg_arg1 <= 0; rt_width <= 0; rt_height <= 0; rt_max_bounces <= 0; rt_from_camera <= 0;
             rast_clear_mask <= 0; rast_clear_rgba <= 0; rast_vert_count <= 0; rast_inst_ctl <= 0; rast_shade_pc <= 0; mesh_vbo_addr <= 0; mesh_tri_count <= 0;
-            icache_waddr <= 0; icache_wdata <= 0; wave_entry_pc <= 0; wave_count <= 0; shd_dma_addr <= 0; shd_icache_ptr <= 0; shd_words_rem <= 0;
+            icache_waddr <= 0; icache_wdata <= 0; wave_entry_pc <= 0; wave_count <= 0; wave_compute <= 0; wave_grid <= 0; shd_dma_addr <= 0; shd_icache_ptr <= 0; shd_words_rem <= 0;
             win_en <= 0; win_x <= 0; win_y <= 0; win_w <= 0; win_h <= 0;
             scan_base_r <= 0; scan_dims_r <= 0; scan_htiming <= {8'd4, 8'd8, 8'd4}; scan_vtiming <= {8'd2, 8'd2, 8'd2};
         end else begin
@@ -178,7 +178,8 @@ module bwgf_cmd_proc #(
                         else begin rast_clear <= 0; rast_vert_count <= cmd_pay0[31:0]; rast_shade_pc <= cmd_pay0[41:32]; rast_inst_ctl <= cmd_pay1[18:0]; rast_start <= 1; state <= ST_WAIT_UNIT; end
                     8'h07: if (!fits(cmd_pay0[15:0], cmd_pay0[31:16])) begin irq_status[5] <= 1; state <= ST_IDLE; end
                         else begin rt_width <= cmd_pay0[15:0]; rt_height <= cmd_pay0[31:16]; rt_max_bounces <= cmd_pay1[31:0]; rt_from_camera <= cmd_flags[0]; rt_start <= 1; state <= ST_WAIT_UNIT; end
-                    8'h08: begin wave_entry_pc <= cmd_imm32[9:0]; wave_count <= cmd_flags[3:0]; wave_start <= 1; state <= ST_WAIT_UNIT; end
+                    8'h08: begin wave_entry_pc <= cmd_imm32[9:0]; wave_count <= cmd_flags[3:0]; wave_compute <= 0; wave_start <= 1; state <= ST_WAIT_UNIT; end
+                    8'h0C: begin wave_entry_pc <= cmd_imm32[9:0]; wave_grid <= cmd_pay0[47:0]; wave_compute <= 1; wave_start <= 1; state <= ST_WAIT_UNIT; end
                     8'h09: begin {win_h, win_w, win_y, win_x} <= cmd_pay0; win_en <= (cmd_pay0[63:32] != 0); if (cmd_pay0[63:32] == 0) begin win_x <= 0; win_y <= 0; end state <= ST_IDLE; end
                     8'h0A: if (!fits(render_w, render_h)) begin irq_status[5] <= 1; state <= ST_IDLE; end
                         else begin rast_clear <= 1; rast_clear_mask <= cmd_flags[2:0]; rast_clear_rgba <= cmd_imm32; rast_start <= 1; state <= ST_WAIT_UNIT; end

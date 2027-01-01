@@ -48,8 +48,8 @@ module bvh_rt_unit (
 );
     typedef enum logic [4:0] {
         IDLE, RAY_GEN,
-        BVH_POP, BVH_RD0_REQ, BVH_RD0_WT, BVH_RD0_CAP, BVH_RD1_WT, BVH_TEST,
-        TRI_RD_REQ, TRI_RD_LATCH, TRI_RD_CAP, MT_TEST,
+        BVH_POP, BVH_RD0_REQ, BVH_RD0_WT, BVH_RD0_CAP, BVH_RD1_WT, BVH_RD1_CAP, BVH_TEST,
+        TRI_RD_REQ, TRI_RD_LATCH, TRI_RD_CAP, MT_CROSS, MT_DOTS, MT_NEAR, MT_TEST,
         RAY_DONE, NRM_SCALE, NRM_DOT, DIV_POINT, WT_POINT, DIV_DIR, WT_DIR, BOUNCE,
         WRITE_OUT, WRITE_ROP, NEXT_PIXEL, FINISH
     } state_t;
@@ -111,12 +111,13 @@ module bvh_rt_unit (
     endfunction
 
     // Slab test without division: on each axis the ray is inside for t in [lo/|d|, hi/|d|];
-    // the three intervals must overlap at some t >= 0.
+    // the three intervals must overlap at some t >= 0. It works on the node's second word as captured.
+    logic [63:0] w1;
     logic signed [63:0] bmax [0:2];
     logic box_hit;
     always_comb begin
         automatic logic signed [63:0] lo [0:2], hi [0:2], ad [0:2];
-        bmax[0] = pos(sram_rdata[15:0]); bmax[1] = pos(sram_rdata[31:16]); bmax[2] = pos(sram_rdata[47:32]);
+        bmax[0] = pos(w1[15:0]); bmax[1] = pos(w1[31:16]); bmax[2] = pos(w1[47:32]);
         box_hit = 1'b1;
         for (int i = 0; i < 3; i++) begin
             lo[i] = (d[i] >= 0) ? (box_min[i] - o[i]) : (o[i] - bmax[i]);
@@ -128,24 +129,32 @@ module bvh_rt_unit (
             if (i != j && ad[i] != 0 && ad[j] != 0 && (lo[i] * ad[j] > hi[j] * ad[i])) box_hit = 1'b0;
     end
 
-    // Moller-Trumbore, combinational over the captured triangle
-    logic signed [63:0] e1 [0:2], e2 [0:2], pv [0:2], tv [0:2], qv [0:2], det, unum, vnum, tnum, sdet, stnum;
+    // Moller-Trumbore over the captured triangle, in four steps so that each holds one multiplication:
+    // the two cross products, the four dot products, the comparison with the closest hit so far, the verdict
+    logic signed [63:0] e1 [0:2], e2 [0:2], tv [0:2], pv_c [0:2], qv_c [0:2], pv [0:2], qv [0:2];
+    logic signed [63:0] det_c, unum_c, vnum_c, tnum_c, det, unum, vnum, tnum, sdet, stnum;
+    logic signed [127:0] near_l, near_r;
     logic tri_hit, closer;
     always_comb begin
         for (int i = 0; i < 3; i++) begin
             e1[i] = vtx[1][i] - vtx[0][i]; e2[i] = vtx[2][i] - vtx[0][i]; tv[i] = o[i] - vtx[0][i];
         end
-        pv[0] = d[1]*e2[2] - d[2]*e2[1];   pv[1] = d[2]*e2[0] - d[0]*e2[2];   pv[2] = d[0]*e2[1] - d[1]*e2[0];
-        qv[0] = tv[1]*e1[2] - tv[2]*e1[1]; qv[1] = tv[2]*e1[0] - tv[0]*e1[2]; qv[2] = tv[0]*e1[1] - tv[1]*e1[0];
-        det  = e1[0]*pv[0] + e1[1]*pv[1] + e1[2]*pv[2];
-        unum = tv[0]*pv[0] + tv[1]*pv[1] + tv[2]*pv[2];
-        vnum = d[0]*qv[0] + d[1]*qv[1] + d[2]*qv[2];
-        tnum = e2[0]*qv[0] + e2[1]*qv[1] + e2[2]*qv[2];
+        pv_c[0] = d[1]*e2[2] - d[2]*e2[1];   pv_c[1] = d[2]*e2[0] - d[0]*e2[2];   pv_c[2] = d[0]*e2[1] - d[1]*e2[0];
+        qv_c[0] = tv[1]*e1[2] - tv[2]*e1[1]; qv_c[1] = tv[2]*e1[0] - tv[0]*e1[2]; qv_c[2] = tv[0]*e1[1] - tv[1]*e1[0];
+        det_c  = e1[0]*pv[0] + e1[1]*pv[1] + e1[2]*pv[2];
+        unum_c = tv[0]*pv[0] + tv[1]*pv[1] + tv[2]*pv[2];
+        vnum_c = d[0]*qv[0] + d[1]*qv[1] + d[2]*qv[2];
+        tnum_c = e2[0]*qv[0] + e2[1]*qv[1] + e2[2]*qv[2];
         tri_hit = (det > 0 && unum >= 0 && vnum >= 0 && (unum + vnum) <= det && tnum > 0) ||
                   (det < 0 && unum <= 0 && vnum <= 0 && (unum + vnum) >= det && tnum < 0);
         sdet  = (det < 0) ? -det : det;
         stnum = (det < 0) ? -tnum : tnum;
-        closer = !hit_any || (128'(stnum) * 128'(best_det) < 128'(best_t) * 128'(sdet));
+        closer = !hit_any || (near_l < near_r);
+    end
+    always_ff @(posedge clk) begin
+        if (state == MT_CROSS) begin pv <= pv_c; qv <= qv_c; end
+        if (state == MT_DOTS)  begin det <= det_c; unum <= unum_c; vnum <= vnum_c; tnum <= tnum_c; end
+        if (state == MT_NEAR)  begin near_l <= 128'(stnum) * 128'(best_det); near_r <= 128'(best_t) * 128'(sdet); end
     end
 
     // Reflection maths: four sequential dividers, used first for the hit point, then the direction
@@ -177,7 +186,7 @@ module bvh_rt_unit (
             sram_req <= 0; sram_we <= 0; sram_addr <= 0; sram_wdata <= 0; fb_wr_req <= 0; fb_wr_addr <= 0; fb_wr_data <= 0;
             px <= 0; py <= 0; tri_idx <= 0; tri_end <= 0; total_tris <= 0; skip_tri <= 0; best_tri <= 0; rd_word <= 0; bounce_idx <= 0;
             shadow_sample <= 0; shadow_hits <= 0; hit_any <= 0; shadow_mode <= 0; bvh_sp <= 0; cur_node <= 0; w0_hi <= 0;
-            hit_rgba <= 0; thru <= 0; best_t <= 0; best_det <= 64'sd1; div_go <= 0; dn <= 0; nn <= 0; dd <= 0;
+            hit_rgba <= 0; thru <= 0; w1 <= 0; best_t <= 0; best_det <= 64'sd1; div_go <= 0; dn <= 0; nn <= 0; dd <= 0;
         end else begin
             done <= 0; sram_req <= 0; sram_we <= 0; fb_wr_req <= 0; div_go <= 0;
             case (state)
@@ -222,15 +231,16 @@ module bvh_rt_unit (
                     w0_hi <= sram_rdata[63:48];
                     sram_req <= 1'b1; sram_addr <= sram_addr + 18'd1; state <= BVH_RD1_WT;
                 end
-                BVH_RD1_WT:  state <= BVH_TEST;
+                BVH_RD1_WT:  state <= BVH_RD1_CAP;
+                BVH_RD1_CAP: begin w1 <= sram_rdata; state <= BVH_TEST; end
                 BVH_TEST: begin
-                    automatic logic [15:0] left  = {w0_hi[15:8], sram_rdata[63:56]};
-                    automatic logic [15:0] right = {1'b0, w0_hi[7:0], sram_rdata[54:48]};
+                    automatic logic [15:0] left  = {w0_hi[15:8], w1[63:56]};
+                    automatic logic [15:0] right = {1'b0, w0_hi[7:0], w1[54:48]};
                     rd_word <= 3'd0;
                     if (total_tris == 16'd0) state <= BVH_POP;
-                    else if (cur_node == 16'd0 && sram_rdata == 64'd0) begin tri_idx <= 16'd0; tri_end <= total_tris; state <= TRI_RD_REQ; end
+                    else if (cur_node == 16'd0 && w1 == 64'd0) begin tri_idx <= 16'd0; tri_end <= total_tris; state <= TRI_RD_REQ; end
                     else if (!box_hit) state <= BVH_POP;
-                    else if (sram_rdata[55]) begin tri_idx <= left; tri_end <= left + right; state <= (right == 16'd0) ? BVH_POP : TRI_RD_REQ; end
+                    else if (w1[55]) begin tri_idx <= left; tri_end <= left + right; state <= (right == 16'd0) ? BVH_POP : TRI_RD_REQ; end
                     else begin
                         if (bvh_sp < 6'd30 && left > cur_node && right > cur_node) begin   // children follow parents, so traversal always ends
                             bvh_stack[bvh_sp[4:0]] <= right; bvh_stack[5'(bvh_sp + 6'd1)] <= left; bvh_sp <= bvh_sp + 6'd2;
@@ -244,9 +254,12 @@ module bvh_rt_unit (
                 TRI_RD_CAP: begin
                     if (!rd_word[0]) for (int i = 0; i < 3; i++) vtx[rd_word[2:1]][i] <= pos(sram_rdata[16*i +: 16]);
                     else vcol[rd_word[2:1]] <= sram_rdata[63:32];
-                    if (rd_word == 3'd5) state <= MT_TEST; else begin rd_word <= rd_word + 3'd1; state <= TRI_RD_REQ; end
+                    if (rd_word == 3'd5) state <= MT_CROSS; else begin rd_word <= rd_word + 3'd1; state <= TRI_RD_REQ; end
                 end
 
+                MT_CROSS: state <= MT_DOTS;
+                MT_DOTS:  state <= MT_NEAR;
+                MT_NEAR:  state <= MT_TEST;
                 MT_TEST: begin
                     state <= BVH_POP;
                     if (tri_hit && tri_idx != skip_tri && shadow_mode) begin shadow_hits <= shadow_hits + 3'd1; bvh_sp <= 6'd0; end

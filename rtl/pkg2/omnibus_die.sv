@@ -59,7 +59,7 @@ module omnibus_die
     logic [511:0] x_rline;
     logic         host_req;
     /* verilator lint_off PINCONNECTEMPTY */
-    omnibus_soc #(.RAM_BYTES(RAM_BYTES), .HART_BASE(SELF[0] ? 64'd4 : 64'd0)) u_soc (
+    omnibus_soc #(.RAM_BYTES(RAM_BYTES), .PAW(48), .HART_BASE(SELF[0] ? 64'd4 : 64'd0)) u_soc (
         .clk(clk), .rst_n(rn),
         .mem_req(c_req), .mem_we(c_we), .mem_addr(c_addr), .mem_wdata(c_wdata), .mem_wstrb(c_wstrb), .mem_ack(c_ack), .mem_rdata(c_rdata),
         .ext_inval(inval), .ext_inval_addr(inval_addr),

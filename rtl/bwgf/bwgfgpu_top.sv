@@ -26,7 +26,7 @@ module bwgfgpu_top (
     logic        rt_start, rt_done, rt_from_camera; logic [15:0] rt_width, rt_height; logic [31:0] rt_max_bounces, rt_ray_counter;
     logic        rast_start, rast_done, rast_clear; logic [2:0] rast_clear_mask; logic [31:0] rast_clear_rgba, rast_vert_count; logic [18:0] rast_inst_ctl; logic [9:0] rast_shade_pc;
     logic [17:0] mesh_vbo_addr; logic [15:0] mesh_tri_count;
-    logic        icache_we, wave_start, wave_done, wave_fault, shd_bound; logic [9:0] icache_waddr, wave_entry_pc; logic [63:0] icache_wdata; logic [3:0] wave_count; logic [7:0] active_cores; logic [127:0] wave_out_v254;
+    logic        icache_we, wave_start, wave_done, wave_fault, shd_bound; logic [9:0] icache_waddr, wave_entry_pc; logic [63:0] icache_wdata; logic [3:0] wave_count; logic wave_compute; logic [47:0] wave_grid; logic [7:0] active_cores; logic [127:0] wave_out_v254;
     logic [63:0] fb_base_addr, scan_base; logic [15:0] fb_width, fb_height, win_x, win_y, render_w, render_h, scan_width, scan_height;
     logic [23:0] scan_htiming, scan_vtiming; logic scan_enable, fb_idle; logic [31:0] frame_count, scan_underruns;
     logic        aud_enable, aud_reset, aud_underrun_irq; logic [7:0] aud_clk_div; logic [63:0] aud_ring_base; logic [31:0] aud_ring_size, aud_ring_tail, aud_ring_head, aud_sample_cnt;
@@ -73,7 +73,7 @@ module bwgfgpu_top (
         .ddg_start, .ddg_mode, .ddg_count, .ddg_arg0, .ddg_arg1, .ddg_done, .ddg_err, .ddg_out_tris,
         .rt_start, .rt_width, .rt_height, .rt_max_bounces, .rt_from_camera, .rt_done, .rt_ray_counter,
         .rast_start, .rast_clear, .rast_clear_mask, .rast_clear_rgba, .rast_vert_count, .rast_inst_ctl, .rast_shade_pc, .mesh_vbo_addr, .mesh_tri_count, .rast_done,
-        .icache_we, .icache_waddr, .icache_wdata, .wave_start, .wave_entry_pc, .wave_count, .active_cores, .wave_done, .wave_fault, .wave_out_lo(wave_out_v254[31:0]),
+        .icache_we, .icache_waddr, .icache_wdata, .wave_start, .wave_entry_pc, .wave_count, .wave_compute, .wave_grid, .active_cores, .wave_done, .wave_fault, .wave_out_lo(wave_out_v254[31:0]),
         .fb_base_addr, .fb_width, .fb_height, .win_x, .win_y, .render_w, .render_h, .fb_idle,
         .scan_enable, .scan_base, .scan_width, .scan_height, .scan_htiming, .scan_vtiming, .vsync_irq(hdmi_vsync_irq), .frame_count, .scan_underruns,
         .aud_enable, .aud_reset, .aud_clk_div, .aud_ring_base, .aud_ring_size, .aud_ring_tail, .aud_ring_head, .aud_sample_cnt, .aud_underrun_irq
@@ -101,6 +101,7 @@ module bwgfgpu_top (
     );
     bwgf_wavefront_sched #(.NUM_CORES(8)) u_wave_sched (
         .clk, .rst_n(unit_rst_n), .icache_we, .icache_waddr, .icache_wdata, .dispatch_start(wave_start), .entry_pc(wave_entry_pc), .wave_count,
+        .compute(wave_compute), .grid_x(wave_grid[15:0]), .grid_y(wave_grid[31:16]), .grid_z(wave_grid[47:32]),
         .all_done(wave_done), .any_fault(wave_fault), .active_mask(active_cores), .core0_v254(wave_out_v254), .render_w, .win_x, .win_y, .fb_width, .fb_height,
         .tile_disp_req, .tile_entry_pc(rast_shade_pc), .tile_base_x, .tile_base_y, .tile_lane_uv, .tile_lane_vcol, .tile_disp_done, .tile_lane_rgba,
         .sram_req(shd_req), .sram_we(shd_we), .sram_addr(shd_a), .sram_wdata(shd_wd), .sram_rdata(l1_rdata)

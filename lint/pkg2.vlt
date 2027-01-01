@@ -7,3 +7,4 @@ lint_off -rule UNUSEDSIGNAL -file "*rtl/bwgf/*"
 lint_off -rule TIMESCALEMOD
 lint_off -rule UNUSEDPARAM  -file "*rtl/omnibus/*"
 lint_off -rule LATCH        -file "*rtl/omnibus/omnibus_fpu.sv"
+lint_off -rule DECLFILENAME -file "*rtl/omnibus/*"

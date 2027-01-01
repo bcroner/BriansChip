@@ -22,6 +22,7 @@
 module omnibus_soc #(
     parameter logic [63:0] RAM_BYTES = 64'h0000_0000_8000_0000,
     parameter logic [63:0] HART_BASE = 64'd0,
+    parameter int PAW = 32,
     parameter int HARTS = 4
 )(
     input  logic         clk,
@@ -88,7 +89,7 @@ module omnibus_soc #(
     logic [63:0]  mtime;
     logic [255:0] core_smc_gpa;
 
-    omnibus_quad_cluster #(.HARTS(HARTS), .RAM_BYTES(RAM_BYTES), .HART_BASE(HART_BASE)) u_cluster (
+    omnibus_quad_cluster #(.HARTS(HARTS), .RAM_BYTES(RAM_BYTES), .HART_BASE(HART_BASE), .PAW(PAW)) u_cluster (
         .clk(clk), .rst_n(rst_n), .ext_inval(ext_inval), .ext_inval_addr(ext_inval_addr),
         .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
         .mem_wstrb(mem_wstrb), .mem_ack(mem_ack), .mem_rdata(mem_rdata),
