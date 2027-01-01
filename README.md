@@ -196,6 +196,23 @@ A host write to `HOST_MBOX` raises PLIC source 3, so the harts need not poll.
 both directions through the BAR, the mailbox both ways, the interrupt and the
 count.
 
+**Against the real host.** The endpoint is also run against BriansSupercompute's
+own RTL, not only a testbench playing its part: that repo's `make board-test`
+verilates its host cluster and root complex and this chip separately, each from
+its own repository, and joins them at the link's pins. `make board-lib` here
+builds this chip as the library that testbench links, and `sw/pcie_board.c`
+(`make pcie-board-sw`) is the program this chip's harts run there: it takes the
+endpoint's interrupt through the PLIC and answers the host's mailbox words --
+read a doubleword of this chip's memory as its CPU sees it, store one for the
+host to read back through the BAR, report the interrupt and BAR-access counts.
+Over there the host writes this chip's memory and this chip's CPU reads it,
+and the reverse; a line this chip has cached reads new after the host rewrites
+it (the endpoint is a fabric master like the DMA lanes, so its writes
+invalidate the harts' caches -- the board test fails on a chip where they do
+not); and the host's DMA engine moves a block from this chip's memory into its
+own HBM and back. The host's Linux driver runs against it unchanged
+(`make board-linux` there).
+
 ## Running a GPU program from the CPU
 
 `sw/gpu_demo.c`, in order:
