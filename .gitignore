@@ -3,3 +3,4 @@ build/
 *.log
 linux-run/
 obj_boot/
+obj_lib*/
