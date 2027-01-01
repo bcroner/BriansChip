@@ -49,5 +49,26 @@
  },
  "raster_dividers": 0,
  "raster_share": 0.0,
- "activity": []
+ "activity": [
+  [
+   "omni",
+   "copying blocks, running NAND jobs",
+   0.019446530734258383
+  ],
+  [
+   "omni",
+   "driving a GPU",
+   0.007588661568380111
+  ],
+  [
+   "gfx",
+   "idle",
+   0.0011008434118395926
+  ],
+  [
+   "gfx",
+   "drawing",
+   0.005833691385529386
+  ]
+ ]
 }

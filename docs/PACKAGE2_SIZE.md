@@ -13,12 +13,12 @@ mm2 on N2, middle value (low to high).
 
 | Die | Logic | SRAM | Memory, PCIe and other interfaces | Whole die |
 |---|---|---|---|---|
-| BriansOmnibus 0 | 0.25 (0.19-0.40) | 0.02 (0.02-0.03) | 26 (16-40) | **26 (16-41)** |
-| BriansOmnibus 1 | 0.25 (0.19-0.40) | 0.02 (0.02-0.03) | 23 (14-35) | **23 (14-36)** |
-| BWGFGPU 0 | 0.49 (0.37-0.77) | 0.65 (0.56-0.93) | 23 (14-35) | **24 (15-37)** |
-| BWGFGPU 1 | 0.49 (0.37-0.77) | 0.65 (0.56-0.93) | 23 (14-35) | **24 (15-37)** |
+| BriansOmnibus 0 | 0.28 (0.21-0.44) | 0.02 (0.01-0.03) | 26 (16-40) | **26 (16-41)** |
+| BriansOmnibus 1 | 0.28 (0.21-0.44) | 0.02 (0.01-0.03) | 23 (14-35) | **23 (14-36)** |
+| BWGFGPU 0 | 0.11 (0.08-0.17) | 0.65 (0.56-0.93) | 23 (14-35) | **23 (15-37)** |
+| BWGFGPU 1 | 0.11 (0.08-0.17) | 0.65 (0.56-0.93) | 23 (14-35) | **23 (15-37)** |
 
-All four dies: **96 mm2** (60-151). The interfaces are nearly all of it: the processors
+All four dies: **96 mm2** (60-150). The interfaces are nearly all of it: the processors
 themselves would fit in about 2 mm2.
 
 ## Speed
@@ -27,32 +27,36 @@ The slowest path in each block, which sets the highest clock the block can run a
 
 | Block | Slowest path, ASAP7 | Highest clock, N2 |
 |---|---|---|
-| BWGFGPU rasteriser | 184.9 ns | 8 MHz |
-| BWGFGPU shader core | 9.0 ns | 167 MHz |
-| BriansOmnibus vector unit | 5.5 ns | 272 MHz |
-| BriansOmnibus floating point | 3.0 ns | 495 MHz |
-| BriansOmnibus core | 1.8 ns | 829 MHz |
-| BWGFGPU ray tracing unit | 1.6 ns | 921 MHz |
-| Links between dies | 0.6 ns | 2,668 MHz |
+| BriansOmnibus interrupt controller | 3.1 ns | 487 MHz |
+| BWGFGPU ray tracing unit | 2.2 ns | 671 MHz |
+| BriansOmnibus core | 2.2 ns | 695 MHz |
+| BWGFGPU rasteriser | 1.9 ns | 782 MHz |
+| BWGFGPU shader core | 1.8 ns | 850 MHz |
+| BriansOmnibus floating point | 1.2 ns | 1,209 MHz |
+| BriansOmnibus vector unit | 1.1 ns | 1,330 MHz |
+| Links between dies | 0.5 ns | 2,925 MHz |
 
-**BWGFGPU cannot run at a useful clock yet.** Its rasteriser does 96-bit divisions in one cycle, 86 of them, and each
-takes 185 ns. The whole GPU, screen output included, shares that clock: about 8 MHz, where a 2560 x 1600 screen at
-120 Hz needs 541 MHz. The dividers are also 54% of the GPU's logic area. Dividing over many cycles fixes
-both. Next come its shader cores and BriansOmnibus's vector unit. BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not
-here: three of its blocks were too large to optimise, so their size is an upper bound and their delays mean nothing.
+A 2560 x 1600 screen at 120 Hz needs 541 MHz, which is 2.77 ns on ASAP7 at the middle speed-up.
+Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it.**
+BriansOmnibus could not share that clock as written: BriansOmnibus interrupt controller (3.1 ns).
+These are cell delays only: no wires, no clock skew, no memories, nothing placed or routed, so real paths are longer.
+Multipliers are mapped in place, so a path through one is counted whole. BWGFGPU's rasteriser, shader cores and ray
+tracer now divide and multiply over several clocks (`make timing` in bcroner/BWGFGPU checks every block against 2.7 ns).
+BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to
+optimise, so their size is an upper bound and their delays mean nothing.
 
 ## Power
 
 Watts of each die's own logic at 541 MHz, middle value (low to high), as if every path met that clock. Memory, links and
 screen output come on top. The activity was counted over 20,000 cycles of `make pkg8`, with a small test scene; switching that comes
-and goes within one cycle is not counted, and the rasteriser's long paths would have a lot of it.
+and goes within one cycle is not counted.
 
 | Die | Doing | Toggles per signal per cycle | Logic | Clock | Leakage | Total |
 |---|---|---|---|---|---|---|
-| BriansOmnibus | copying blocks, running NAND jobs | 0.0235 | 0.023 | 0.087 | 0.004 | **0.11** (0.04-0.35) |
-| BriansOmnibus | driving a GPU | 0.0076 | 0.007 | 0.087 | 0.004 | **0.10** (0.04-0.31) |
-| BWGFGPU | idle | 0.0012 | 0.003 | 0.034 | 0.008 | **0.05** (0.02-0.15) |
-| BWGFGPU | drawing | 0.0054 | 0.012 | 0.034 | 0.008 | **0.05** (0.02-0.17) |
+| BriansOmnibus | copying blocks, running NAND jobs | 0.0194 | 0.021 | 0.099 | 0.004 | **0.12** (0.05-0.38) |
+| BriansOmnibus | driving a GPU | 0.0076 | 0.008 | 0.099 | 0.004 | **0.11** (0.04-0.36) |
+| BWGFGPU | idle | 0.0011 | 0.000 | 0.043 | 0.003 | **0.05** (0.02-0.15) |
+| BWGFGPU | drawing | 0.0058 | 0.002 | 0.043 | 0.003 | **0.05** (0.02-0.16) |
 
 Neither die gates its clock, so the clock costs the same when the die is idle.
 

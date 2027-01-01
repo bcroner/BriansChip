@@ -83,10 +83,13 @@ def report():
     need = 1e6 / CLOCK_MHZ * A["speedup"][1]
     slow = {n: ps for n, ps in R["paths_ps"].items() if ps > need}
     L += ["", f"A 2560 x 1600 screen at 120 Hz needs {CLOCK_MHZ:.0f} MHz, which is {need / 1000:.2f} ns on ASAP7 at the middle speed-up."]
-    if slow:
-        L += ["**Too slow for that as written: " + ", ".join(f"{n} ({ps / 1000:.1f} ns)" for n, ps in sorted(slow.items(), key=lambda x: -x[1])) + ".**"]
-    else:
-        L += ["**Every block measured here is inside it.**"]
+    gfx = {n: ps for n, ps in slow.items() if n.startswith("BWGFGPU")}
+    other = {n: ps for n, ps in slow.items() if n not in gfx}
+    fmt = lambda d: ", ".join(f"{n} ({ps / 1000:.1f} ns)" for n, ps in sorted(d.items(), key=lambda x: -x[1]))
+    L += ["Only the BWGFGPU dies must run at that clock. " +
+          (f"**Too slow for it as written: {fmt(gfx)}.**" if gfx else "**Every BWGFGPU block is inside it.**")]
+    if other:
+        L += [f"BriansOmnibus could not share that clock as written: {fmt(other)}."]
     L += ["These are cell delays only: no wires, no clock skew, no memories, nothing placed or routed, so real paths are longer.",
           "Multipliers are mapped in place, so a path through one is counted whole. BWGFGPU's rasteriser, shader cores and ray",
           "tracer now divide and multiply over several clocks (`make timing` in bcroner/BWGFGPU checks every block against 2.7 ns).",
