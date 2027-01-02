@@ -7,3 +7,4 @@ obj_boot/
 obj_lib*/
 board/out/
 __pycache__/
+board/router
