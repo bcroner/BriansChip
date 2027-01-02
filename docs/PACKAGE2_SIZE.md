@@ -40,7 +40,7 @@ A 2560 x 1600 screen at 120 Hz needs 541 MHz, which is 2.77 ns on ASAP7 at the m
 Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it at a typical corner, wires included; none is at the slow corner.**
 BriansOmnibus could not share that clock as written: BriansOmnibus interrupt controller (3.1 ns).
 BWGFGPU's three large blocks were placed and globally routed with OpenROAD, and the whole GPU placed around them with a
-stand-in for its 2 MB memory ( in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).
+stand-in for its 2 MB memory (`make pnr` in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).
 **Whole GPU: 2.78 ns at a typical corner, 539 MHz: on the screen's clock with nothing spare.**
 **At the slow corner, 4.00 ns, 375 MHz**, with regular cells. Faster cells recovered that gap on the one block tried.
 Placing cost 0.7 to 1.1 ns over cell delays alone, so the BriansOmnibus figures, still cells only, will grow by as much.

@@ -95,7 +95,7 @@ def report():
         L += [f"BriansOmnibus could not share that clock as written: {fmt(other)}."]
     g = R.get("gpu_ps", {})
     L += ["BWGFGPU's three large blocks were placed and globally routed with OpenROAD, and the whole GPU placed around them with a",
-          "stand-in for its 2 MB memory ( in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).",
+          "stand-in for its 2 MB memory (`make pnr` in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).",
           f"**Whole GPU: {g['typical'] / 1000:.2f} ns at a typical corner, {1e6 / g['typical'] * A['speedup'][1]:.0f} MHz: on the screen's clock with nothing spare.**",
           f"**At the slow corner, {g['slow'] / 1000:.2f} ns, {1e6 / g['slow'] * A['speedup'][1]:.0f} MHz**, with regular cells. Faster cells recovered that gap on the one block tried.",
           "Placing cost 0.7 to 1.1 ns over cell delays alone, so the BriansOmnibus figures, still cells only, will grow by as much.",
