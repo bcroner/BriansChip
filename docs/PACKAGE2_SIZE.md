@@ -28,21 +28,22 @@ The slowest path in each block, which sets the highest clock the block can run a
 | Block | Cells only, ASAP7 | Placed and routed | Highest clock, N2 |
 |---|---|---|---|
 | BriansOmnibus interrupt controller | 3.08 ns | not done | 487 MHz at most |
-| BWGFGPU ray tracing unit | 1.68 ns | 2.62 ns | 573 MHz |
-| BWGFGPU rasteriser | 1.94 ns | 2.57 ns | 584 MHz |
-| BWGFGPU shader core | 1.77 ns | 2.33 ns | 644 MHz |
+| BWGFGPU ray tracing unit | 1.68 ns | 2.77 ns | 541 MHz |
+| BWGFGPU rasteriser | 1.88 ns | 2.57 ns | 584 MHz |
+| BWGFGPU shader core | 1.77 ns | 2.46 ns | 611 MHz |
 | BriansOmnibus core | 2.16 ns | not done | 695 MHz at most |
 | BriansOmnibus floating point | 1.24 ns | not done | 1,209 MHz at most |
 | BriansOmnibus vector unit | 1.13 ns | not done | 1,330 MHz at most |
 | Links between dies | 0.51 ns | not done | 2,925 MHz at most |
 
 A 2560 x 1600 screen at 120 Hz needs 541 MHz, which is 2.77 ns on ASAP7 at the middle speed-up.
-Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it, wires included.**
+Only the BWGFGPU dies must run at that clock. **Every BWGFGPU block is inside it at a typical corner, wires included; none is at the slow corner.**
 BriansOmnibus could not share that clock as written: BriansOmnibus interrupt controller (3.1 ns).
-BWGFGPU's three large blocks were placed and globally routed by themselves with OpenROAD (`make pnr` in bcroner/BWGFGPU,
-and its docs/TIMING.md for what that leaves out: detailed routing of those blocks, the wires between blocks, a slow corner).
-The slowest has 6% to spare. Placing them cost 0.5 to 0.9 ns over cell delays alone, so the BriansOmnibus figures,
-still cells only, will grow by as much when it is placed.
+BWGFGPU's three large blocks were placed and globally routed with OpenROAD, and the whole GPU placed around them with a
+stand-in for its 2 MB memory ( in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).
+**Whole GPU: 2.78 ns at a typical corner, 539 MHz: on the screen's clock with nothing spare.**
+**At the slow corner, 4.00 ns, 375 MHz**, with regular cells. Faster cells recovered that gap on the one block tried.
+Placing cost 0.7 to 1.1 ns over cell delays alone, so the BriansOmnibus figures, still cells only, will grow by as much.
 BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to
 optimise, so their size is an upper bound and their delays mean nothing.
 

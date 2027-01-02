@@ -13,7 +13,7 @@
 //   toward two lights; writes the hit count, 0..4, to the shadow mask.
 module bvh_rt_unit (
     input  logic        clk,
-    input  logic        rst_n,
+    input  logic        rst_ni,        // reset as it arrives; rst_n below is its copy kept here
 
     input  logic        start,
     input  logic [15:0] width,         // rendered window, pixels
@@ -46,6 +46,13 @@ module bvh_rt_unit (
     output logic [31:0] fb_wr_data,
     input  logic        fb_wr_ready
 );
+    // The block keeps its own copy of reset and of the window settings. Across the whole GPU these arrive over
+    // millimetres of wire; from here they start a clock period beside the logic that uses them. Reset still
+    // takes hold at once and lets go on a clock edge, one clock later than outside.
+    logic rst_n;
+    always_ff @(posedge clk or negedge rst_ni) if (!rst_ni) rst_n <= 1'b0; else rst_n <= 1'b1;
+    logic [15:0] win_x_q, win_y_q, fb_width_q;
+    always_ff @(posedge clk) begin win_x_q <= win_x; win_y_q <= win_y; fb_width_q <= fb_width; end
     typedef enum logic [5:0] {
         IDLE, RAY_GEN,
         BVH_POP, BVH_RD0_REQ, BVH_RD0_WT, BVH_RD0_CAP, BVH_RD1_WT, BVH_RD1_CAP, BVH_BOX1, BVH_BOX2, BVH_BOX3, BVH_TEST,
@@ -195,11 +202,11 @@ module bvh_rt_unit (
     wire small_n = (n[0] < 64'sd32768) && (n[0] > -64'sd32768) && (n[1] < 64'sd32768) && (n[1] > -64'sd32768) && (n[2] < 64'sd32768) && (n[2] > -64'sd32768);
 
     wire [31:0] pidx     = (32'(py) * 32'(width)) + 32'(px);
-    wire [31:0] fb_pidx  = ((32'(py) + 32'(win_y)) * 32'(fb_width)) + 32'(px) + 32'(win_x);
+    wire [31:0] fb_pidx  = ((32'(py) + 32'(win_y_q)) * 32'(fb_width_q)) + 32'(px) + 32'(win_x_q);
     wire [31:0] out_rgba = {8'hFF, sat8(accum[2]), sat8(accum[1]), sat8(accum[0])};
     function automatic logic [7:0] sat8(input logic [17:0] a); return (a[17:16] != 2'd0) ? 8'd255 : a[15:8]; endfunction
 
-    wire signed [63:0] gx = u16s(px) + u16s(win_x), gy = u16s(py) + u16s(win_y);
+    wire signed [63:0] gx = u16s(px) + u16s(win_x_q), gy = u16s(py) + u16s(win_y_q);
 
     task automatic new_ray();
         hit_any <= 1'b0; bvh_stack[0] <= 16'd0; bvh_sp <= 6'd1; ray_counter <= ray_counter + 32'd1; state <= BVH_POP;
@@ -227,7 +234,7 @@ module bvh_rt_unit (
                     o[0] <= gx <<< 3; o[1] <= gy <<< 3; o[2] <= (from_camera && !shadow_mode) ? 64'sd0 : 64'sd163840; d[2] <= (from_camera && !shadow_mode) ? 64'sd16384 : -64'sd16384;
                     if (shadow_mode) begin d[0] <= -64'sd14; d[1] <= -64'sd18; end
                     else begin       // rays fan out from just below the target's centre
-                        d[0] <= (gx - u16s(fb_width >> 1)) >>> 2;
+                        d[0] <= (gx - u16s(fb_width_q >> 1)) >>> 2;
                         d[1] <= (gy - u16s(fb_height >> 1) - u16s(fb_height >> 4) - u16s(fb_height >> 5)) >>> 2;
                     end
                     new_ray();

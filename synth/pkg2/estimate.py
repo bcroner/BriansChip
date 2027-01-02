@@ -90,13 +90,15 @@ def report():
     other = {n: ps for n, ps in slow.items() if n not in gfx}
     fmt = lambda d: ", ".join(f"{n} ({ps / 1000:.1f} ns)" for n, ps in sorted(d.items(), key=lambda x: -x[1]))
     L += ["Only the BWGFGPU dies must run at that clock. " +
-          (f"**Too slow for it as written: {fmt(gfx)}.**" if gfx else "**Every BWGFGPU block is inside it, wires included.**")]
+          (f"**Too slow for it as written: {fmt(gfx)}.**" if gfx else "**Every BWGFGPU block is inside it at a typical corner, wires included; none is at the slow corner.**")]
     if other:
         L += [f"BriansOmnibus could not share that clock as written: {fmt(other)}."]
-    L += ["BWGFGPU's three large blocks were placed and globally routed by themselves with OpenROAD (`make pnr` in bcroner/BWGFGPU,",
-          "and its docs/TIMING.md for what that leaves out: detailed routing of those blocks, the wires between blocks, a slow corner).",
-          "The slowest has 6% to spare. Placing them cost 0.5 to 0.9 ns over cell delays alone, so the BriansOmnibus figures,",
-          "still cells only, will grow by as much when it is placed.",
+    g = R.get("gpu_ps", {})
+    L += ["BWGFGPU's three large blocks were placed and globally routed with OpenROAD, and the whole GPU placed around them with a",
+          "stand-in for its 2 MB memory ( in bcroner/BWGFGPU; its docs/TIMING.md says what that leaves out).",
+          f"**Whole GPU: {g['typical'] / 1000:.2f} ns at a typical corner, {1e6 / g['typical'] * A['speedup'][1]:.0f} MHz: on the screen's clock with nothing spare.**",
+          f"**At the slow corner, {g['slow'] / 1000:.2f} ns, {1e6 / g['slow'] * A['speedup'][1]:.0f} MHz**, with regular cells. Faster cells recovered that gap on the one block tried.",
+          "Placing cost 0.7 to 1.1 ns over cell delays alone, so the BriansOmnibus figures, still cells only, will grow by as much.",
           "BriansOmnibus's built-in 3SAT accelerator is counted in the sizes but not here: three of its blocks were too large to",
           "optimise, so their size is an upper bound and their delays mean nothing.", "", "## Power", "",
           f"Watts of each die's own logic at {CLOCK_MHZ:.0f} MHz, middle value (low to high), as if every path met that clock. Memory, links and",

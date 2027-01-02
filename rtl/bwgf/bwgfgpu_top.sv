@@ -87,13 +87,13 @@ module bwgfgpu_top (
         .sram_raddr(ddg_ra), .sram_rdata(l1_rdata), .sram_we(ddg_we), .sram_waddr(ddg_wa), .sram_wdata(ddg_wd)
     );
     bvh_rt_unit u_rt (
-        .clk, .rst_n(unit_rst_n), .start(rt_start), .width(rt_width), .height(rt_height), .win_x, .win_y, .fb_width, .fb_height, .from_camera(rt_from_camera), .max_bounces(rt_max_bounces),
+        .clk, .rst_ni(unit_rst_n), .start(rt_start), .width(rt_width), .height(rt_height), .win_x, .win_y, .fb_width, .fb_height, .from_camera(rt_from_camera), .max_bounces(rt_max_bounces),
         .mesh_vbo_addr, .mesh_tri_count, .fb_base(fb_base_addr), .done(rt_done), .ray_counter(rt_ray_counter),
         .sram_req(rt_req), .sram_we(rt_we), .sram_addr(rt_a), .sram_wdata(rt_wd), .sram_rdata(l1_rdata),
         .fb_wr_req(rt_fb_req), .fb_wr_addr(rt_fb_addr), .fb_wr_data(rt_fb_data), .fb_wr_ready(px_ready)
     );
     tile_rasterizer u_raster (
-        .clk, .rst_n(unit_rst_n), .start(rast_start), .clear_op(rast_clear), .clear_mask(rast_clear_mask), .clear_rgba(rast_clear_rgba),
+        .clk, .rst_ni(unit_rst_n), .start(rast_start), .clear_op(rast_clear), .clear_mask(rast_clear_mask), .clear_rgba(rast_clear_rgba),
         .vert_count(rast_vert_count), .inst_ctl(rast_inst_ctl), .mesh_vbo_addr, .mesh_tri_count, .fb_base(fb_base_addr), .fb_width, .win_x, .win_y, .render_w, .render_h, .done(rast_done),
         .shader_bound(shd_bound), .tile_disp_req, .tile_base_x, .tile_base_y, .tile_lane_uv, .tile_lane_vcol, .tile_disp_done, .tile_lane_rgba,
         .sram_req(rast_req), .sram_we(rast_we), .sram_addr(rast_a), .sram_wdata(rast_wd), .sram_rdata(l1_rdata),

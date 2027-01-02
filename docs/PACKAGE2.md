@@ -110,7 +110,7 @@ itself ends in one of those two.
 | Folder | From | Changes |
 |---|---|---|
 | `rtl/omnibus/` | bcroner/BriansOmnibus, branch `omnibus-linux-pmp-timing`, f0b8bb0 (floating point, supervisor mode, virtual memory, memory protection, shorter paths) | physical addresses of 48 bits in its small TLBs, caches and memory protection (`PAW`), so memory above 4 GB and other dies can be reached, a port for other dies, invalidation when another die writes, core numbers that start at 4 on the second die |
-| `rtl/bwgf/` | bcroner/BWGFGPU, branch `multi-cycle-raster`, 6a6800f (divides and multiplies over several clocks; placed and routed block by block) | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
+| `rtl/bwgf/` | bcroner/BWGFGPU, branch `multi-cycle-raster`, 8a03549 (divides and multiplies over several clocks; placed and routed block by block) | the screen has its own memory port in `bwgfgpu_top.sv`, so other reads cannot hold it up |
 
 Both come from their newest working branches.
 
@@ -190,3 +190,5 @@ It runs with fast, slow and uneven memory, and with package links of 3, 20 and 6
 | A wait for a finished test read the result file of the run before | Delete or rename result files before starting the run that will write them. |
 | With wires, BWGFGPU's rasteriser and ray tracer missed the screen clock by 0.5 to 0.7 ns, after passing on cell delays with room to spare | Cell delays say nothing about a control signal that reaches thousands of registers. Place and route before calling a clock met. Both now pass with 6% spare (bcroner/BWGFGPU docs/TIMING.md). |
 | The fix cost clocks: the eight-die test's pictures take longer to draw | Speed in MHz and speed in frames are different numbers. Report both. |
+| At the slow corner the GPU is 1.44 times slower than at the typical one: 375 MHz where the screen needs 541 | A clock quoted at a typical corner is not the clock a chip can be sold at. Every figure here now says which corner it is. |
+| Placed as a whole, the GPU's blocks were late on reset and settings that cross a millimetre of wire | A block that meets its clock alone has assumed its inputs arrive early. Blocks now keep their own copies. |

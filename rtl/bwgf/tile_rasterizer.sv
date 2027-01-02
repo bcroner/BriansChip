@@ -17,7 +17,7 @@
 // All SRAM buffers are indexed by window-local pixel; the framebuffer address uses the full target.
 module tile_rasterizer (
     input  logic        clk,
-    input  logic        rst_n,
+    input  logic        rst_ni,        // reset as it arrives; rst_n below is its copy kept here
     input  logic        start,
     input  logic        clear_op,          // 1 = CMD_CLEAR, 0 = draw
     input  logic [2:0]  clear_mask,        // [0] depth, [1] colour, [2] shadow and reflection buffers
@@ -54,6 +54,13 @@ module tile_rasterizer (
     output logic [31:0] fb_wr_data,
     input  logic        fb_wr_ready
 );
+    // The block keeps its own copy of reset and of the window settings. Across the whole GPU these arrive over
+    // millimetres of wire; from here they start a clock period beside the logic that uses them. Reset still
+    // takes hold at once and lets go on a clock edge, one clock later than outside.
+    logic rst_n;
+    always_ff @(posedge clk or negedge rst_ni) if (!rst_ni) rst_n <= 1'b0; else rst_n <= 1'b1;
+    logic [15:0] win_x_q, win_y_q, fb_width_q, render_w_q, render_h_q;
+    always_ff @(posedge clk) begin win_x_q <= win_x; win_y_q <= win_y; fb_width_q <= fb_width; render_w_q <= render_w; render_h_q <= render_h; end
     localparam logic [17:0] INST_BASE = 18'h08000, ROP_BASE = 18'h14000, REFL_BASE = 18'h18000, SHADOW_BASE = 18'h1C000, Z_BASE = 18'h20000;
     localparam int AW  = 21;     // differences of two vertex coordinates, signed
     localparam int PWW = 46;     // edge functions
@@ -94,11 +101,11 @@ module tile_rasterizer (
     logic        new_opaque;
 
     wire [15:0] cur_px = tx + 16'(lx), cur_py = ty + 16'(ry);
-    wire [31:0] cur_pidx = (32'(cur_py) * 32'(render_w)) + 32'(cur_px);
-    wire [31:0] total_px = 32'(render_w) * 32'(render_h);
+    wire [31:0] cur_pidx = (32'(cur_py) * 32'(render_w_q)) + 32'(cur_px);
+    wire [31:0] total_px = 32'(render_w_q) * 32'(render_h_q);
 
     function automatic logic [63:0] fb_addr(input logic [15:0] x, input logic [15:0] y);
-        return fb_base + ({32'd0, ((32'(y) + 32'(win_y)) * 32'(fb_width)) + 32'(x) + 32'(win_x)} << 2);
+        return fb_base + ({32'd0, ((32'(y) + 32'(win_y_q)) * 32'(fb_width_q)) + 32'(x) + 32'(win_x_q)} << 2);
     endfunction
 
     // x / 255 for x < 65535, without a divider
@@ -243,7 +250,7 @@ module tile_rasterizer (
                 if (!((v > 0) || (v == 0 && tie))) w_cov[s] = 1'b0;
             end
         end
-        if (li[3] || 16'(tx + 16'(li)) >= render_w || 16'(ty + 16'(ry)) >= render_h) w_cov = 4'd0;
+        if (li[3] || 16'(tx + 16'(li)) >= render_w_q || 16'(ty + 16'(ry)) >= render_h_q) w_cov = 4'd0;
         for (int j = 0; j < 3; j++) begin
             automatic logic signed [PWW-1:0] dn = pw_cur[opp(j)] - (to_b(eb[opp(j)]) <<< 2);        // one row down
             wabs[j]   = ccw ? pw_cur[opp(j)] : -pw_cur[opp(j)];
@@ -369,7 +376,7 @@ module tile_rasterizer (
                     else if (fb_wr_ready && !fb_wr_req) begin
                         sram_req <= 1'b1; sram_we <= 1'b1; sram_addr <= ROP_BASE + clr_idx[17:0]; sram_wdata <= {32'd0, clear_rgba};
                         fb_wr_req <= 1'b1; fb_wr_addr <= fb_addr(cx, cy); fb_wr_data <= clear_rgba; clr_idx <= clr_idx + 32'd1;
-                        if (cx + 16'd1 == render_w) begin cx <= 16'd0; cy <= cy + 16'd1; end else cx <= cx + 16'd1;
+                        if (cx + 16'd1 == render_w_q) begin cx <= 16'd0; cy <= cy + 16'd1; end else cx <= cx + 16'd1;
                     end
                 CLR_S: begin sram_req <= 1'b1; sram_we <= 1'b1; sram_addr <= SHADOW_BASE + clr_idx[17:0]; sram_wdata <= 64'd0; state <= CLR_R; end
                 CLR_R: begin
@@ -391,8 +398,8 @@ module tile_rasterizer (
                     if (!v_word_idx[0]) begin
                         automatic logic signed [31:0] tz = $signed({16'd0, sram_rdata[47:32]}) + inst_dz;
                         automatic logic [15:0] z_eff = (tz < 32'sd256) ? 16'h0100 : ((tz > 32'sd65535) ? 16'hFFFF : tz[15:0]);
-                        vx[v_word_idx[2:1]] <= $signed({16'd0, sram_rdata[15:0]})  + inst_dx - $signed({16'd0, win_x});
-                        vy[v_word_idx[2:1]] <= $signed({16'd0, sram_rdata[31:16]}) + inst_dy - $signed({16'd0, win_y});
+                        vx[v_word_idx[2:1]] <= $signed({16'd0, sram_rdata[15:0]})  + inst_dx - $signed({16'd0, win_x_q});
+                        vy[v_word_idx[2:1]] <= $signed({16'd0, sram_rdata[31:16]}) + inst_dy - $signed({16'd0, win_y_q});
                         vz[v_word_idx[2:1]] <= z_eff;
                         wi_start <= 3'b001 << v_word_idx[2:1]; wi_num <= 33'd1073741824; wi_den <= z_eff; wi_cnt <= 6'd33;
                     end else begin
@@ -410,7 +417,7 @@ module tile_rasterizer (
                 TRI_EDGES: begin
                     automatic logic signed [31:0] x0 = min3(vx[0], vx[1], vx[2]), x1 = max3(vx[0], vx[1], vx[2]);
                     automatic logic signed [31:0] y0 = min3(vy[0], vy[1], vy[2]), y1 = max3(vy[0], vy[1], vy[2]);
-                    automatic logic signed [31:0] rw = $signed({16'd0, render_w}), rh = $signed({16'd0, render_h});
+                    automatic logic signed [31:0] rw = $signed({16'd0, render_w_q}), rh = $signed({16'd0, render_h_q});
                     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 >= rw) x1 = rw - 32'sd1; if (y1 >= rh) y1 = rh - 32'sd1;
                     for (int e = 0; e < 3; e++) begin
                         ea[e] <= AW'(vy[opp(e)] - vy[e]); eb[e] <= AW'(vx[opp(e)] - vx[e]);

@@ -34,6 +34,9 @@ module bwgf_shader_core (
     input  logic         sram_grant,
     input  logic [63:0]  sram_rdata
 );
+    // The core keeps its own copy of the target's size: these settings cross the whole GPU to get here.
+    logic [15:0] render_w_q, fb_width_q, fb_height_q;
+    always_ff @(posedge clk) begin render_w_q <= render_w; fb_width_q <= fb_width; fb_height_q <= fb_height; end
 
     logic [63:0]  icache [0:1023];
     logic [127:0] vrf    [0:255];
@@ -225,15 +228,15 @@ module bwgf_shader_core (
                         8'h46: begin sram_req <= 1; sram_we <= 0; sram_lock <= 1; sram_addr <= ra[17:0] + imm32[17:0]; state <= ATOMIC_RD; end
                         8'h54: begin at_barrier <= 1; state <= BARRIER; end
                         8'h45: begin // IR_PBR_GGX: GGX-shaped screen-space highlight, a/(d^2/4 + a), around a light near the target's centre
-                            pbr_gx <= int'({16'd0, rb[47:32]}) - int'({17'd0, fb_width[15:1]});
-                            pbr_gy <= int'({16'd0, rb[63:48]}) - (int'({17'd0, fb_height[15:1]}) - int'({21'd0, fb_height[15:5]}) - int'({22'd0, fb_height[15:6]}));
+                            pbr_gx <= int'({16'd0, rb[47:32]}) - int'({17'd0, fb_width_q[15:1]});
+                            pbr_gy <= int'({16'd0, rb[63:48]}) - (int'({17'd0, fb_height_q[15:1]}) - int'({21'd0, fb_height_q[15:5]}) - int'({22'd0, fb_height_q[15:6]}));
                             state  <= PBR_SQ;
                         end
-                        8'h44: begin // IR_REFL_BLEND: 75% src0 RGBA8 + 25% reflection buffer pixel at imm32 + py*render_w + px
+                        8'h44: begin // IR_REFL_BLEND: 75% src0 RGBA8 + 25% reflection buffer pixel at imm32 + py*render_w_q + px
                             refl_tex  <= ra[31:0];
                             sram_req  <= 1'b1;
                             sram_we   <= 1'b0;
-                            sram_addr <= imm32[17:0] + 18'((32'(rb[31:16]) * 32'(render_w)) + 32'(rb[15:0]));
+                            sram_addr <= imm32[17:0] + 18'((32'(rb[31:16]) * 32'(render_w_q)) + 32'(rb[15:0]));
                             state     <= REFL_WAIT;
                         end
                         8'h43: begin // IR_TEX_SAMPLE: Mipmapped 64x64->8x8 RGBA8 bilinear lookup at L1 0xC000 + imm32
