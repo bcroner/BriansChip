@@ -141,7 +141,8 @@ def export(path, wide_re, work):
     rep = open(path.replace(".kicad_pcb", ".drc.txt")).read().split("** Found")[2]
     open_nets = set(re.findall(r"\[unconnected_items\].*?\n.*?\n\s*@\([^)]*\): [^\[]*\[([^\]]+)\]", rep))
     for net, roots in sorted(bynet.items()):
-        if len(roots) > 1 and net in open_nets:          # only what the design-rule check says is open
+        # only what the design-rule check says is open; its list stops at 499, so a full list means "everything"
+        if len(roots) > 1 and (net in open_nets or rep.count("[unconnected_items]") >= 499):
             route.append((net, net, bool(wide_re.match(net)), roots))
     join = UF(); real = {}
     for net, a, c in unconnected(path, plane_nets):
@@ -305,14 +306,15 @@ def cleanup(path):
              re.findall(r"\[via_dangling\].*?\n.*?\n\s*@\(([\d.]+) mm, ([\d.]+) mm\): Via", t)}
     b = pcbnew.LoadBoard(path); n = 0
     key = lambda p: (round(TO(p.x), 3), round(TO(p.y), 3))
-    for tr in list(b.GetTracks()):
+    tracks = list(b.GetTracks())                         # listed once: the list cannot be read again after a removal
+    for tr in tracks:
         if tr.Type() == pcbnew.PCB_VIA_T:
             if key(tr.GetPosition()) in spots:
                 b.Remove(tr); n += 1
     ends = {(round(float(x), 3), round(float(y), 3)) for x, y in
             re.findall(r"\[track_dangling\].*?\n.*?\n\s*@\(([\d.]+) mm, ([\d.]+) mm\): Track", t)}
     m = 0
-    for tr in list(b.GetTracks()):                       # stubs left over from a via removed on an earlier call
+    for tr in tracks:                                    # stubs left over from a via removed on an earlier call
         if tr.Type() != pcbnew.PCB_VIA_T and tr.GetLength() < pcbnew.FromMM(1.0) and \
                 (key(tr.GetStart()) in ends or key(tr.GetEnd()) in ends):
             b.Remove(tr); m += 1
