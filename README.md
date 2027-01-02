@@ -307,3 +307,16 @@ groups and their compiler are BriansArch at 4df736b (`rtl/gpu/`, `sim/`).
   groups).
 * Faster paths if needed: the fabric accepts one request per cycle, and the
   CPU port has one transaction in flight.
+
+## Packages and boards
+
+The chip is sold as two 4-die packages. `board/pinout.py` is the single definition of both ball maps
+(45 × 45 mm, 1,764 balls at 1.0 mm): it writes [docs/PINOUT.md](docs/PINOUT.md), the ball tables and the KiCad
+footprint, and checks that every supply has enough balls and that the two packages' link balls are mirror
+images. [docs/POWER_BUDGET.md](docs/POWER_BUDGET.md) is the power each machine's board is designed against
+(limits, not measurements). `board/kit.py` is the shared toolkit the motherboard repositories use to generate
+their KiCad files; the first board is in
+[BriansCondomBoxComputer](https://github.com/bcroner/BriansCondomBoxComputer).
+
+The ball maps include USB, Ethernet and audio balls that the RTL does not drive yet: the package needs I/O
+blocks for them before those balls mean anything.

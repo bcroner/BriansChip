@@ -16,6 +16,9 @@ jobs:
       - name: Install Verilator and the RISC-V toolchain
         run: sudo apt-get update && sudo apt-get install -y verilator g++ make gcc-riscv64-unknown-elf
 
+      - name: Package ball maps and power budget regenerate unchanged and pass their checks
+        run: python3 board/pinout.py && python3 board/budget.py && git diff --exit-code docs/PINOUT.md docs/POWER_BUDGET.md board/lib
+
       - name: Lint the whole chip (all warnings are errors)
         run: make lint
 

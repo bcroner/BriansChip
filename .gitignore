@@ -1,6 +1,10 @@
 obj_dir/
+obj_*/
 build/
 *.log
 linux-run/
 obj_boot/
 obj_lib*/
+board/out/
+__pycache__/
+board/router
